@@ -14,6 +14,15 @@ from starlette.datastructures import Headers
 
 from .catalog import Catalog, Profile
 from .commerce import Cart, Commerce, Filters, Quantity, Results
+from .orders import (
+    Identifier,
+    OrderError,
+    Orders,
+    PlaceInput,
+    Placement,
+    Preview,
+    Receipt,
+)
 from .store import Base, Store
 
 
@@ -46,6 +55,7 @@ class Add(BaseModel, extra="forbid"):
 def create_app(database_url: str | None = None):
     store = Store(database_url or os.getenv("DATABASE_URL", "sqlite:///./twiggy.db"))
     service = Commerce(Catalog(), store)
+    orders = Orders(service)
     hosts = ["127.0.0.1:*", "localhost:*", "[::1]:*"]
     origins = ["http://" + host for host in hosts]
     if public_host := os.getenv("PUBLIC_HOST"):
@@ -107,6 +117,42 @@ def create_app(database_url: str | None = None):
             service.view, ctx.request_context.request.state.uid
         )
 
+    @mcp.tool()
+    async def preview_order(ctx: Context) -> Preview:
+        """Show the full cart, total and ETA. Wait for user approval before place_order. A new preview replaces the old ID."""
+        return await run_in_threadpool(
+            orders.preview, ctx.request_context.request.state.uid
+        )
+
+    @mcp.tool()
+    async def place_order(
+        ctx: Context,
+        confirmation_id: Identifier,
+        second_confirmation_id: Identifier | None = None,
+    ) -> Placement:
+        """Use the preview ID after approval. On REQUIRES_SECOND_CONFIRMATION ask again, then send both the original and second_confirmation_id."""
+        request = PlaceInput(
+            confirmation_id=confirmation_id,
+            second_confirmation_id=second_confirmation_id,
+        )
+        return await run_in_threadpool(
+            orders.place, ctx.request_context.request.state.uid, request
+        )
+
+    @mcp.tool()
+    async def track_order(ctx: Context, order_id: Identifier) -> Receipt:
+        """Get the authenticated owner's order receipt and current simulated status."""
+        return await run_in_threadpool(
+            orders.track, ctx.request_context.request.state.uid, order_id
+        )
+
+    @mcp.tool()
+    async def cancel_order(ctx: Context, order_id: Identifier) -> Receipt:
+        """Cancel your order before dispatch. Repeating a successful cancellation is safe."""
+        return await run_in_threadpool(
+            orders.cancel, ctx.request_context.request.state.uid, order_id
+        )
+
     transport = mcp.streamable_http_app()
     transport.add_middleware(BearerGate, store=store)
 
@@ -163,6 +209,27 @@ def create_app(database_url: str | None = None):
             return service.add(uid, item.dish_id, item.quantity)
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
+
+    @app.exception_handler(OrderError)
+    async def order_error(_request, exc: OrderError):
+        status = 404 if str(exc) == "order_not_found" else 409
+        return JSONResponse({"detail": str(exc)}, status_code=status)
+
+    @app.post("/api/orders/preview")
+    def preview(uid: int = Depends(current_user)) -> Preview:
+        return orders.preview(uid)
+
+    @app.post("/api/orders")
+    def place(request: PlaceInput, uid: int = Depends(current_user)) -> Placement:
+        return orders.place(uid, request)
+
+    @app.get("/api/orders/{order_id}")
+    def track(order_id: Identifier, uid: int = Depends(current_user)) -> Receipt:
+        return orders.track(uid, order_id)
+
+    @app.post("/api/orders/{order_id}/cancel")
+    def cancel(order_id: Identifier, uid: int = Depends(current_user)) -> Receipt:
+        return orders.cancel(uid, order_id)
 
     # Last mount preserves the SDK's exact /mcp path (no trailing-slash redirect).
     app.mount("/", transport)

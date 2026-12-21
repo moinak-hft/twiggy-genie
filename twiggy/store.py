@@ -1,11 +1,11 @@
-"""Short-lived evaluation accounts. Each row owns one versioned cart."""
+"""Evaluation accounts, pending confirmations and persistent order receipts."""
 
 import hashlib
 import secrets
 import time
 from typing import ClassVar
 
-from sqlalchemy import JSON, create_engine, select
+from sqlalchemy import JSON, ForeignKey, UniqueConstraint, create_engine, select
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
 from .catalog import Profile
@@ -26,6 +26,28 @@ class Account(Base):
     __mapper_args__: ClassVar = {
         "version_id_col": version
     }  # reject stale concurrent writes
+
+
+class Pending(Base):
+    """One live preview per account. Re-previewing replaces its credential."""
+
+    __tablename__ = "order_previews"
+    user_id: Mapped[int] = mapped_column(ForeignKey(Account.id), primary_key=True)
+    confirmation_digest: Mapped[str] = mapped_column(unique=True)
+    summary: Mapped[dict] = mapped_column(JSON)
+    expires_at: Mapped[int]
+    second_digest: Mapped[str | None]
+
+
+class Order(Base):
+    __tablename__ = "orders"
+    __table_args__ = (UniqueConstraint("user_id", "cart_version"),)
+    id: Mapped[str] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey(Account.id), index=True)
+    cart_version: Mapped[int]
+    summary: Mapped[dict] = mapped_column(JSON)
+    placed_at: Mapped[int]
+    cancelled_at: Mapped[int | None]
 
 
 def digest(token: str) -> str:
