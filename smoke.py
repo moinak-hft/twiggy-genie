@@ -28,6 +28,10 @@ async def check(base: str):
                     "get_menu",
                     "add_to_cart",
                     "view_cart",
+                    "preview_order",
+                    "place_order",
+                    "track_order",
+                    "cancel_order",
                 ):
                     assert tools[name].inputSchema and tools[name].outputSchema
                 print("Connected:", ", ".join(sorted(tools)))
@@ -72,7 +76,28 @@ async def check(base: str):
                 print(
                     "PASS: peanut blocked, eligible item added, REST and MCP carts agree."
                 )
-                return cart
+                preview = await call("preview_order")
+                assert preview["total"] == cart["total"]
+                assert not preview["requires_second_confirmation"]
+                # Scripted approval for this isolated test account only.
+                approval = {"confirmation_id": preview["confirmation_id"]}
+                placed = await call("place_order", **approval)
+                assert placed["status"] == "PLACED"
+                order_id = placed["order_id"]
+                assert (await call("view_cart"))["items"] == []
+                replay = await session.call_tool("place_order", approval)
+                assert (
+                    replay.isError and "invalid_confirmation" in replay.content[0].text
+                )
+                tracked = await call("track_order", order_id=order_id)
+                assert tracked["total"] == cart["total"]
+                cancelled = await call("cancel_order", order_id=order_id)
+                assert cancelled["status"] == "CANCELLED"
+                assert await call("track_order", order_id=order_id) == cancelled
+                print(
+                    "PASS: placed once, cart cleared, replay rejected, tracked and cancelled."
+                )
+                return cancelled
 
 
 if __name__ == "__main__":

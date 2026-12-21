@@ -1,49 +1,14 @@
 import asyncio
 import json
-import socket
-import threading
-import time
 from zipfile import ZipFile
 
-import httpx
 import pytest
-import uvicorn
 from pydantic import ValidationError
 
 from smoke import PROFILE, check
-from twiggy.app import create_app
 from twiggy.catalog import ARCHIVE, Catalog, Profile
 from twiggy.commerce import blocked, travel_minutes
 from twiggy.store import Account, Base, Store
-
-
-@pytest.fixture(scope="module")
-def server(tmp_path_factory):
-    path = tmp_path_factory.mktemp("db") / "test.db"
-    app = create_app(f"sqlite:///{path}")
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-        runner = uvicorn.Server(
-            uvicorn.Config(app, log_level="warning", access_log=False)
-        )
-        thread = threading.Thread(
-            target=runner.run, kwargs={"sockets": [sock]}, daemon=True
-        )
-        thread.start()
-        try:
-            for _ in range(500):
-                if runner.started:
-                    break
-                time.sleep(0.02)
-            assert runner.started
-            with httpx.Client(
-                base_url=f"http://127.0.0.1:{port}", trust_env=False
-            ) as client:
-                yield client
-        finally:
-            runner.should_exit = True
-            thread.join(timeout=10)
 
 
 def auth(client, **changes):
