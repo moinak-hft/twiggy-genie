@@ -1,0 +1,13 @@
+**
+!pyproject.toml
+!uv.lock
+!twiggy
+!twiggy/*.py
+!migrations
+!migrations/*.py
+!migrations/versions
+!migrations/versions/*.py
+!web
+!web/*
+**/__pycache__/
+**/*.pyc

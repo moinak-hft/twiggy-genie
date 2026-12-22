@@ -23,9 +23,33 @@ uv run --locked python smoke.py
 
 It creates a fresh evaluation user, initializes MCP, lists schemas and exercises all eight tools. For sample 1 it supplies the filters directly. Expected first match is D2114 at INR 272 with a simulated ETA of 20 minutes. D0010 must fail for this profile. The script simulates consent for this test account, checks that replay fails, then tracks and cancels the order.
 
+## Sign up and try the web app
+
+Open [Twiggy Genie](http://127.0.0.1:8000/) in a browser. For a test login, register a fresh email with a unique 12–128 character password. No shared password, email verification or real payment is needed. Use sample details. Try Bengaluru, vegetarian, peanut excluded and a ₹500 budget. Enter a delivery label, then expand **Delivery pin**. Select the city centre, supply coordinates or opt in to browser location. Labels are for display. Only the pin sets the distance. Use the profile button to change it later.
+
+For a reproducible example, use the pin 12.98349, 77.57642. Search for spicy dishes up to ₹299 in 12 minutes. The ₹272 D2114 dosa is at the pin. The same dish takes 20 simulated minutes from the default Bengaluru centre. Review, confirm, track and cancel from the cart. The current web app uses REST. The conversational MCP client is a later milestone.
+
+| Endpoint | Behavior |
+|---|---|
+| POST /api/auth/signup | JSON email, password and profile. The profile has the eval fields below plus an address object with label, lat and lng. |
+| POST /api/auth/login | JSON email and password. A new login replaces the previous session. |
+| POST /api/auth/logout | Revokes the current session. |
+| GET or PUT /api/profile | Read or replace the full delivery profile. A changed profile invalidates an earlier preview. |
+| DELETE /api/cart | Clear the caller's cart, including before an incompatible profile change. |
+
+Browser requests use an HttpOnly cookie and X-Twiggy-Client header. API callers omit that header to receive a bearer token for REST and MCP. Do not use a shared browser login for parallel tests.
+
+## PostgreSQL and deployment
+
+Set DATABASE_URL to your private PostgreSQL connection URL. The server supports postgresql:// and postgresql+psycopg:// via Psycopg 3. SQLite remains the local fallback. Startup runs Alembic migrations for the selected database. Switching URLs does not copy records between databases. Never upload the actual .env file.
+
+The default tests use temporary SQLite files. To test PostgreSQL, set TWIGGY_TEST_DATABASE_URL to a separate PostgreSQL database with a name ending in _test and schema creation privileges. Run the same pytest command. The fixture creates a unique schema and removes that schema on teardown. Do not point tests at a production database.
+
+The Dockerfile installs locked runtime dependencies and verifies the dataset during build. It requires PostgreSQL. On Railway, provision a PostgreSQL service, reference its DATABASE_URL in the app service, set REQUIRE_POSTGRES=1 and generate a public HTTPS domain. The app accepts RAILWAY_PUBLIC_DOMAIN or an explicit PUBLIC_HOST without a scheme. Use the [Railway CLI](https://docs.railway.com/cli/up) from this directory to deploy the working tree. The health check is /health. Verify the database field is postgresql, test in a signed-out browser, then run `uv run --locked python smoke.py https://YOUR-HOST`. A local server is not a submission URL.
+
 ## Get a test token
 
-No shared login. Each POST creates a new test account with an empty cart and a bearer token valid for 24 hours. Human signup and login are pending.
+Each POST creates a fresh evaluation account with an empty cart and a bearer token valid for 24 hours. An address is optional here. Without it the simulator uses the city centre.
 
 ```powershell
 $base = "http://127.0.0.1:8000"
@@ -73,11 +97,11 @@ Repeat the last GET to see progress. To cancel instead, run `Invoke-RestMethod -
 
 | Area | Implemented | Remaining |
 |---|---|---|
-| Identity | POST /api/eval/token, four diets, per-user access | Signup, login, editable address and preferences |
-| Commerce | Search, menus, cart adds, checkout, tracking, cancellation | Cart edits and user coordinates |
+| Identity | Signup, login, logout, profile editing, evaluation tokens | Email verification and account recovery |
+| Commerce | PostgreSQL, address-pin ETA, search, menus, cart adds/clear, checkout, tracking, cancellation | Individual line edits |
 | MCP | search_restaurants, get_menu, add_to_cart, view_cart and the four checkout tools above, verified locally | Hosted HTTPS verification |
 | Policy | City, open flag, diet, allergens, cumulative profile budget, description exclusion, checkout revalidation and an extra challenge above INR 2,000 | Persisted request-specific constraints and human approval in Genie |
-| Genie | Protocol client in smoke.py | Web agent, streaming trace, clarification, explicit confirmation and live cart |
+| Genie | Protocol client in smoke.py and browser checkout using REST | Conversational agent, streaming trace, clarification and confirmation in chat |
 | Evaluation | Local regression suite and MCP smoke check | End-to-end intent runner, metrics and deployed checks |
 
 ## Evaluation status
@@ -89,4 +113,6 @@ No end-to-end agent scores yet. The local suite exercises catalogue integrity, i
 - 21 Dec 2026 — OpenAI Codex inspected the supplied data, proposed the architecture, generated the initial Python implementation, tests and documentation, and ran local checks. The runtime currently makes zero LLM calls.
 - 21 Dec 2026 — Day 2 work began early. Codex implemented the order workflow and tests, checked the local MCP server with Inspector, and updated these notes. The checkout simulator uses no LLM.
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for data flow, assumptions and planned order guarantees.
+- 22 Dec 2026 — Day 3 work began early. Codex added password authentication, pin-based ETA, PostgreSQL migrations, a browser interface and deployment files. Local tests covered SQLite, PostgreSQL and Edge. Public deployment is pending.
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for data flow, assumptions and order guarantees.
