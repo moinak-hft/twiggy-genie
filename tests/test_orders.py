@@ -146,8 +146,8 @@ def test_2001_needs_two_distinct_calls(server):
 
 
 @pytest.fixture
-def checkout(tmp_path):
-    store = Store(f"sqlite:///{tmp_path / 'orders.db'}")
+def checkout(database_url):
+    store = Store(database_url)
     Base.metadata.create_all(store.engine)
     token = store.issue(Profile(**(PROFILE | {"budget": 3000})))
     uid = store.authenticate("Bearer " + token)
@@ -275,7 +275,7 @@ def test_lifecycle_across_restart(checkout):
     placed = orders.place(uid, proof(orders.preview(uid)))
     start = now[0]
     orders.store.engine.dispose()
-    reopened = Store(str(orders.store.engine.url))
+    reopened = Store(orders.store.engine.url.render_as_string(hide_password=False))
     try:
         service = Orders(Commerce(Catalog(), reopened), clock=lambda: now[0])
         for offset, status in [

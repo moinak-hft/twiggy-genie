@@ -1,0 +1,55 @@
+*{box-sizing:border-box}
+:root{--ink:#163f32;--muted:#54665d;--line:#d6dfd5;--brand:#15573e;--paper:#fbfaf5;--hot:#ae3d1a}
+body{margin:0;background:var(--paper);font:16px/1.48 "Segoe UI",sans-serif;color:var(--ink)}
+header,main,footer{width:min(1180px,92%);margin:auto}
+header,.session,.brand,.chips,.item,.row,.check,.actions{display:flex;align-items:center;gap:10px}
+header,.item,.row{justify-content:space-between}
+header{padding:20px 0;border-bottom:1px solid var(--line)}
+.brand{font:bold 28px Georgia,serif;text-decoration:none;color:var(--ink);letter-spacing:-1.4px}
+em{color:var(--hot)}.brand em{margin-left:-4px}
+.tag{padding:6px 13px;background:#faeacb;color:#82441d;border-radius:100px;font-size:13px;font-weight:600}
+.grid,.shop{display:grid;gap:clamp(22px,5vw,80px);grid-template-columns:1fr 1fr;align-items:start}
+.grid{padding:40px 0 16px}
+.hero{background:#e2eedb;border-radius:30px;position:relative;overflow:hidden;padding:42px 8% 0}
+small{font-size:12px;letter-spacing:2px;font-weight:700}
+h1,h2,h3,p{margin:0}
+h1,h2{font-family:Georgia,serif;font-weight:500;letter-spacing:-.05em;line-height:1.06}
+h1{font-size:clamp(44px,5.2vw,78px);margin:20px 0}h2{font-size:34px}h3{font-size:18px}
+.hero p{font-size:18px;max-width:360px}
+.plate{display:block;margin:20px auto -10%;width:100%}
+.panel{background:white;padding:clamp(20px,2.4vw,36px);border:1px solid var(--line);border-radius:24px;box-shadow:0 9px 26px #173d3006}
+.muted,footer{font-size:14px;color:var(--muted);margin-top:9px}
+footer{text-align:center;padding:22px 0}
+label,legend,summary{font-size:14px;font-weight:600}
+label{display:block;margin-top:14px}
+input,select,button{font:inherit;color:inherit}
+input:not([type=checkbox]),select{display:block;width:100%;min-width:0;margin-top:5px;border-radius:10px;background:#fff;border:1px solid #bfcec4;padding:11px;font-weight:400;font-size:16px}
+select,button,summary,.chips label{cursor:pointer}
+input{accent-color:var(--brand)}
+:focus-visible{outline:3px solid #bc582b;outline-offset:2px}
+fieldset{padding:0;margin:0;border:0;min-width:0}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.pair label{min-width:0}
+details{margin-top:10px}summary,.link{color:var(--brand)}
+.allergies{margin:16px 0}
+.chips,.actions{flex-wrap:wrap;gap:7px}
+.chips label{display:flex;gap:4px;align-items:center;font-size:13px;margin:6px 0 0;padding:6px 10px 6px 5px;border:1px solid var(--line);border-radius:30px;font-weight:500}
+.chips label:has(:checked){background:#e1f2dc;border-color:var(--brand)}
+button{border-radius:10px;border:none;background:#e8f1e5;padding:10px 16px;font-size:15px;font-weight:600}
+button:hover{filter:brightness(.95)}
+button:disabled{opacity:.55;cursor:wait}
+.primary{color:#fff;background:var(--brand);padding:13px 18px}
+#submit,.switch{width:100%;margin-top:12px}
+.link{background:transparent;padding:6px 0;text-decoration:underline;text-underline-offset:3px}
+#message{position:sticky;z-index:1;top:8px;background:#fce8d9;color:#843413;padding:14px 18px;border-radius:12px;margin-top:12px;overflow-wrap:anywhere}
+#kitchen{padding:36px 0}.shop{grid-template-columns:1.8fr 1fr;gap:32px}
+#filters{display:grid;grid-template-columns:1.45fr 1fr 1fr auto auto;gap:10px;align-items:end;margin-bottom:14px}
+.check{padding:12px 0;gap:3px}
+.item{padding:19px 0;border-top:1px solid var(--line)}
+.row{padding:12px 0;overflow-wrap:anywhere}.row b{white-space:nowrap}
+.actions{margin:14px 0}.actions .primary{flex:1}
+#order:not(:empty){border-top:1px solid var(--line);margin-top:16px;padding-top:18px}
+aside{position:sticky;top:18px}
+[hidden]{display:none!important}
+@media(max-width:940px){.grid,.shop{grid-template-columns:1fr}.grid{padding-top:20px}.hero{padding:24px}.hero p,.plate{display:none}.hero h1{margin:8px 0 0;font-size:40px}.hero br{display:none}.hero em:before{content:" "}#filters{grid-template-columns:1fr 1fr}.shop aside{grid-row:1;position:static}#kitchen h1{font-size:42px}}
+@media(max-width:600px){.brand{font-size:22px;gap:6px}.session .tag{display:none}header{padding:14px 0}.quiet{padding:9px;font-size:13px}.pair{gap:8px}.item{align-items:start}.hero h1{font-size:34px}.panel{padding:18px}.session{gap:5px}#filters label{min-width:0}.item button{padding:10px}}

@@ -12,7 +12,7 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from .catalog import City, Profile
-from .commerce import CENTERS, Cart, Commerce, blocked, travel_minutes
+from .commerce import Cart, Commerce, blocked, destination, travel_minutes
 from .store import Account, Order, Pending, digest
 
 PREVIEW_TTL = 300
@@ -25,6 +25,7 @@ Identifier = Annotated[str, Field(min_length=1, max_length=128, strict=True)]
 class Summary(Cart):
     city: City
     eta_minutes: int
+    delivery_label: str | None = None
 
 
 class Preview(Summary):
@@ -115,8 +116,13 @@ class Orders:
         if cart.total > profile.budget:
             raise OrderError("over_budget")
         # One kitchen prepares dishes in parallel. One trip serves the whole cart.
-        eta = prep + travel_minutes(restaurant, CENTERS[profile.city])
-        return Summary(**cart.model_dump(), city=profile.city, eta_minutes=eta)
+        eta = prep + travel_minutes(restaurant, destination(profile))
+        return Summary(
+            **cart.model_dump(),
+            city=profile.city,
+            eta_minutes=eta,
+            delivery_label=profile.address.label if profile.address else None,
+        )
 
     def preview(self, uid: int) -> Preview:
         with self.locked(uid) as (session, user, now):

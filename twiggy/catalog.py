@@ -17,11 +17,18 @@ Diet = Literal["veg", "jain", "eggetarian", "nonveg"]
 City = Literal["Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Chennai", "Pune"]
 
 
+class Address(BaseModel, extra="forbid", str_strip_whitespace=True):
+    label: str = Field(min_length=2, max_length=160)
+    lat: float = Field(ge=-90, le=90, strict=True, allow_inf_nan=False)
+    lng: float = Field(ge=-180, le=180, strict=True, allow_inf_nan=False)
+
+
 class Profile(BaseModel, extra="forbid"):
     diet: Diet
     allergens: list[Allergen]
     city: City
     budget: int = Field(default=500, gt=0, strict=True)
+    address: Address | None = None
 
     @field_validator("allergens", mode="before")
     @classmethod

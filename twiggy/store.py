@@ -6,6 +6,7 @@ import time
 from typing import ClassVar
 
 from sqlalchemy import JSON, ForeignKey, UniqueConstraint, create_engine, select
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
 from .catalog import Profile
@@ -26,6 +27,15 @@ class Account(Base):
     __mapper_args__: ClassVar = {
         "version_id_col": version
     }  # reject stale concurrent writes
+
+
+class Login(Base):
+    """Evaluation accounts have no login, registered accounts have exactly one."""
+
+    __tablename__ = "logins"
+    user_id: Mapped[int] = mapped_column(ForeignKey(Account.id), primary_key=True)
+    email: Mapped[str] = mapped_column(unique=True)
+    password_hash: Mapped[str]
 
 
 class Pending(Base):
@@ -56,7 +66,10 @@ def digest(token: str) -> str:
 
 class Store:
     def __init__(self, url: str):
-        self.engine = create_engine(url)
+        parsed = make_url(url)
+        if parsed.drivername in {"postgres", "postgresql"}:
+            parsed = parsed.set(drivername="postgresql+psycopg")
+        self.engine = create_engine(parsed, pool_pre_ping=True, hide_parameters=True)
         self.session = sessionmaker(self.engine)
 
     def issue(self, profile: Profile) -> str:

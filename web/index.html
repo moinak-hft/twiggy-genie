@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Twiggy Genie · Food delivery</title>
+  <link rel="stylesheet" href="/assets/style.css">
+  <script defer src="/assets/app.js"></script>
+</head>
+<body>
+<header>
+  <a class="brand" href="/"><svg width="37" height="37" viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="13" fill="#195640"/><path d="M8 19h24q-1 13-12 13T8 19" fill="#ffcd61"/><path fill="#fff" d="M18 17Q8 16 11 8q7 1 7 9M21 17Q20 6 31 6 31 15 21 17"/></svg>Twiggy <em>Genie</em></a>
+  <div class="session"><span class="tag">Demo kitchen</span><button class="quiet" id="edit" hidden>Profile</button><button id="logout" class="quiet" hidden>Sign out</button></div>
+</header>
+<main>
+<div id="message" role="status" hidden></div>
+<section id="welcome" class="grid">
+  <div class="hero">
+    <small>FOOD DELIVERY &nbsp; / &nbsp; SIX CITIES</small>
+    <h1>Find food that<br>fits <em>your day.</em></h1>
+    <p>Pick a delivery spot, set your budget and tell us what to leave off your plate.</p>
+    <img class="plate" alt="Illustrated bowl of rice, greens, tomatoes and paneer" src="/assets/bowl.svg">
+  </div>
+  <div class="panel" id="account">
+    <h2 id="heading">Create your account</h2>
+    <p class="muted" id="intro">Try a simulated delivery. Use a sample address and a unique password.</p>
+    <form id="identity">
+      <div id="credentials">
+        <label>Email<input id="email" type="email" autocomplete="username" placeholder="you@example.com" required></label>
+        <label>Password<input id="password" type="password" minlength="12" maxlength="128" autocomplete="new-password" placeholder="12 characters or more" required></label>
+      </div>
+      <fieldset id="preferences">
+        <div class="pair">
+          <label>City<select id="city"></select></label>
+          <label>Budget (₹)<input id="budget" type="number" min="1" required value="500"></label>
+        </div>
+        <label>Delivery address<input id="label" required minlength="2" maxlength="160" placeholder="Flat, street or landmark"></label>
+        <details id="coords">
+          <summary>Delivery pin · <span id="pin">City centre</span></summary>
+          <p class="muted">The pin sets your ETA. Enter coordinates within 60 km of the city centre. The address text is a label.</p>
+          <div class="pair"><label>Latitude<input id="lat" required type="number" step="any" min="-90" max="90"></label>
+          <label>Longitude<input id="lng" required type="number" step="any" min="-180" max="180"></label></div>
+          <div class="actions"><button type="button" id="locate">Use my location</button>
+          <button class="link" type="button" id="resetPin">Use city centre</button></div>
+        </details>
+        <label>Diet<select id="diet"><option value="veg">Vegetarian</option><option value="jain">Jain</option><option value="eggetarian">Eggetarian</option><option value="nonveg">Non-vegetarian</option></select></label>
+        <fieldset class="allergies"><legend>Exclude allergens</legend><div id="allergens" class="chips"></div></fieldset>
+      </fieldset>
+      <button class="primary" id="submit">Create account →</button>
+    </form>
+    <button class="link switch" id="switch">Already registered? Sign in</button>
+  </div>
+</section>
+<section id="kitchen" hidden>
+  <small id="location"></small>
+  <h1>What's <em>cooking?</em></h1>
+  <div class="shop">
+    <div>
+      <form id="filters">
+        <label>Cuisine<select id="cuisine"><option value="">All cuisines</option></select></label>
+        <label>Max price (₹)<input type="number" id="price" min="1" placeholder="Any"></label>
+        <label>ETA (min)<input type="number" id="eta" min="1" placeholder="Any"></label>
+        <label class="check"><input id="spice" type="checkbox"> Spicy</label>
+        <button class="primary">Search</button>
+      </form>
+      <div id="matches"></div>
+    </div>
+    <aside class="panel"><h2>Your cart</h2><div id="cart"></div><div id="order"></div></aside>
+  </div>
+</section>
+</main>
+<footer>Simulated orders only · Dietary filters use the competition dataset.</footer>
+</body></html>

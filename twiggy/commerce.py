@@ -21,16 +21,24 @@ CENTERS = {
 Quantity = Annotated[int, Field(strict=True, ge=1, le=100)]
 
 
-def travel_minutes(restaurant: Restaurant, destination: tuple[float, float]) -> int:
-    lat1, lon1, lat2, lon2 = map(
-        math.radians, (restaurant.lat, restaurant.lng, *destination)
-    )
+def destination(profile: Profile) -> tuple[float, float]:
+    if profile.address:
+        return profile.address.lat, profile.address.lng
+    return CENTERS[profile.city]
+
+
+def distance_km(origin: tuple[float, float], destination: tuple[float, float]) -> float:
+    lat1, lon1, lat2, lon2 = map(math.radians, (*origin, *destination))
     a = (
         math.sin((lat2 - lat1) / 2) ** 2
         + math.cos(lat1) * math.cos(lat2) * math.sin((lon2 - lon1) / 2) ** 2
     )
-    distance_km = 2 * 6371 * math.asin(math.sqrt(min(1, a)))
-    return math.ceil(distance_km * 60 / 20)  # Simulated speed of 20 km/h.
+    return 2 * 6371 * math.asin(math.sqrt(min(1, a)))
+
+
+def travel_minutes(restaurant: Restaurant, destination: tuple[float, float]) -> int:
+    km = distance_km((restaurant.lat, restaurant.lng), destination)
+    return math.ceil(km * 60 / 20)  # Simulated speed of 20 km/h.
 
 
 def blocked(profile: Profile, restaurant: Restaurant, dish: Dish) -> str | None:
@@ -114,7 +122,7 @@ class Commerce:
                 and filters.cuisine.strip().casefold() != r.cuisine.casefold()
             ):
                 continue
-            travel = travel_minutes(r, CENTERS[profile.city])
+            travel = travel_minutes(r, destination(profile))
             options = []
             for d in self.catalog.menus[r.id]:
                 eta = d.prep_minutes + travel

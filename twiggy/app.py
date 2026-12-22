@@ -2,18 +2,25 @@
 
 import os
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, Header, HTTPException
-from fastapi.responses import JSONResponse
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import BaseModel
+from sqlalchemy import text
+from sqlalchemy.orm.exc import StaleDataError
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers
 
+from .auth import RateLimit, account_routes, check_pin, credential
 from .catalog import Catalog, Profile
-from .commerce import Cart, Commerce, Filters, Quantity, Results
+from .commerce import CENTERS, Cart, Commerce, Filters, Quantity, Results
+from .migrate import upgrade
 from .orders import (
     Identifier,
     OrderError,
@@ -23,7 +30,7 @@ from .orders import (
     Preview,
     Receipt,
 )
-from .store import Base, Store
+from .store import Store
 
 
 class BearerGate:
@@ -53,12 +60,22 @@ class Add(BaseModel, extra="forbid"):
 
 
 def create_app(database_url: str | None = None):
-    store = Store(database_url or os.getenv("DATABASE_URL", "sqlite:///./twiggy.db"))
+    url = database_url or os.getenv("DATABASE_URL")
+    if not url and (
+        os.getenv("RAILWAY_ENVIRONMENT_ID") or os.getenv("REQUIRE_POSTGRES") == "1"
+    ):
+        raise RuntimeError("Set DATABASE_URL before deploying.")
+    store = Store(url or "sqlite:///./twiggy.db")
+    if (
+        os.getenv("REQUIRE_POSTGRES") == "1"
+        and store.engine.dialect.name != "postgresql"
+    ):
+        raise RuntimeError("A PostgreSQL database is required.")
     service = Commerce(Catalog(), store)
     orders = Orders(service)
     hosts = ["127.0.0.1:*", "localhost:*", "[::1]:*"]
     origins = ["http://" + host for host in hosts]
-    if public_host := os.getenv("PUBLIC_HOST"):
+    if public_host := os.getenv("PUBLIC_HOST") or os.getenv("RAILWAY_PUBLIC_DOMAIN"):
         hosts.append(public_host)
         origins.append("https://" + public_host)
     mcp = FastMCP(
@@ -158,8 +175,8 @@ def create_app(database_url: str | None = None):
 
     @asynccontextmanager
     async def lifespan(app):
-        Base.metadata.create_all(store.engine)
         try:
+            upgrade(store.engine)
             async with mcp.session_manager.run():
                 yield
         finally:
@@ -167,23 +184,56 @@ def create_app(database_url: str | None = None):
 
     app = FastAPI(title="Twiggy Commerce", lifespan=lifespan)
 
-    def current_user(authorization: str = Header(default="")) -> int:
-        uid = store.authenticate(authorization)
+    def current_user(request: Request) -> int:
+        uid = store.authenticate(credential(request))
         if uid is None:
             raise HTTPException(
                 401, "Unauthorized", headers={"WWW-Authenticate": "Bearer"}
             )
         return uid
 
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(_request, exc):
+        # Framework defaults can echo the entire body, including credentials.
+        return JSONResponse(
+            {"detail": [{"loc": e["loc"], "msg": e["msg"]} for e in exc.errors()]}, 422
+        )
+
+    @app.exception_handler(StaleDataError)
+    async def stale(_request, _exc):
+        return JSONResponse({"detail": "Account changed. Refresh and retry."}, 409)
+
+    app.include_router(account_routes(service, current_user))
+    static = Path(__file__).resolve().parents[1] / "web"
+    app.mount("/assets", StaticFiles(directory=static), name="assets")
+
+    @app.get("/", include_in_schema=False)
+    def home():
+        return FileResponse(
+            static / "index.html",
+            headers={
+                "Content-Security-Policy": "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+                "Referrer-Policy": "no-referrer",
+            },
+        )
+
+    @app.get("/api/cities")
+    def cities():
+        return CENTERS
+
     @app.get("/health")
     def health():
+        with store.engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
         return {
+            "database": store.engine.dialect.name,
             "restaurants": len(service.catalog.restaurants),
             "dishes": len(service.catalog.dishes),
         }
 
-    @app.post("/api/eval/token")
+    @app.post("/api/eval/token", dependencies=[Depends(RateLimit(120))])
     def issue(profile: Profile):
+        check_pin(profile)
         return {"token": store.issue(profile)}
 
     @app.get("/api/restaurants")

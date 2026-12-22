@@ -176,8 +176,8 @@ def test_diets_over_full_catalog():
         Profile(**(PROFILE | {"allergens": ["unknown"]}))
 
 
-def test_expiration_and_storage(tmp_path):
-    store = Store(f"sqlite:///{tmp_path / 'auth.db'}")
+def test_expiration_and_storage(database_url):
+    store = Store(database_url)
     Base.metadata.create_all(store.engine)
     token = store.issue(Profile(**PROFILE))
     uid = store.authenticate("Bearer " + token)
