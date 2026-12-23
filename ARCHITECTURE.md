@@ -8,6 +8,10 @@ flowchart LR
   Gate --> Tools[FastMCP tools]
   API[REST client] -->|Bearer| HTTP[FastAPI routes]
   Web[Same-origin browser] -->|Session cookie| HTTP
+  HTTP -->|Streaming chat| Genie[Genie agent]
+  Genie -->|JSON intent and recommendation| LLM[Ollama]
+  Genie -->|MCP SDK via ASGI| Gate
+  Orders -->|SSE status updates| Web
   HTTP --> Auth[Login and profile]
   Auth --> Store
   API -->|POST /api/eval/token| Store
@@ -52,10 +56,18 @@ The same process serves REST and MCP. MCP is stateless across HTTP calls. Both a
 2. A preview lasts up to 300 seconds, capped at account expiry. Store only the digest of its random ID. On placement check the owner, ID, time, account version and recomputed summary. Even changing a quantity back to its previous value would advance the version.
 3. Above INR 2,000 the first valid call issues an additional challenge. This saves a second digest and returns no order. The next call needs both IDs before the original deadline. A fresh preview replaces the pair.
 4. SQLite uses BEGIN IMMEDIATE before reading checkout state, serializing writers. PostgreSQL locks the account row with SELECT FOR UPDATE. Both paths have been tested locally. The order insert, preview deletion and cart reset share a transaction. The unique owner/version pair is a second defense against duplicate receipts. Replays fail after consumption.
-5. Read by order ID and owner. Use elapsed seconds since placement for PLACED (0), ACCEPTED (15), PREPARING (30), OUT_FOR_DELIVERY (45) and DELIVERED (60). A cancellation before second 45 persists as CANCELLED. The timeline survives restarts without a background worker. Push notifications would need a separate delivery mechanism.
+5. Read by order ID and owner. Use elapsed seconds since placement for PLACED (0), ACCEPTED (15), PREPARING (30), OUT_FOR_DELIVERY (45) and DELIVERED (60). A cancellation before second 45 persists as CANCELLED. The timeline survives restarts without a background worker. An authenticated SSE connection rechecks the owner and stage every two seconds and sends only changes until a terminal stage.
 
-## Remaining conversation work
+## Conversation boundaries
 
-Genie will call the same HTTP MCP interface as other clients. Persist explicit request constraints with the conversation and include them in checkout validation. Clarify ambiguous references. Display the preview and require an affirmative user turn before acting, plus a separate answer for the high-value challenge. Keep credentials and confirmation IDs out of client-facing traces.
+The FastAPI handler authenticates the cookie or bearer token, then creates an official SDK ClientSession. HTTPX ASGITransport delivers actual Streamable HTTP messages to the mounted MCP application in process. This preserves the authentication gate, schemas and tool code while avoiding a second network hop or a user-controlled destination. The external smoke client separately tests network transport. One task owns the SDK context. Its queue forwards redacted tool start and finish events, cart snapshots, text, previews and receipts to the browser.
+
+Ollama proposes structured search fields and streams a short suggestion from eligible dish names, prices and ETAs. The model can make mistakes. Numeric and dietary phrases receive additional deterministic checks. Menu descriptions, account credentials, user IDs, address records and approval secrets are excluded from model context. The message itself is passed to the configured model. Use only a trusted private TWIGGY_OLLAMA_URL and avoid putting personal data in chat. Set TWIGGY_MODEL explicitly for a hosted model on Railway. A local laptop model is unreachable from the cloud by default.
+
+Agent code selects the tools. Additional preferences narrow search without weakening account policy. add_to_cart accepts optional expected_version and either replace_id or remove. Replacements subtract the targeted line in the same transaction as validation of the new dish. The transaction rolls back on a conflict. A quantity change replaces a dish with itself. In a single-line cart a swap can switch kitchens. In a multi-line cart the remaining lines fix the kitchen.
+
+Only a matching review ticket and a separate accepted affirmative message can invoke place_order in Genie. Each turn consumes the previous ticket. The underlying tool confirmation IDs remain in transient server memory and only their digests are saved in the order database. The browser receives a separate single-use review reference. A second challenge gets a fresh reference. Reloading loses the browser reference, so review the cart again.
+
+Conversation state is keyed by credential digest, limited to 512 sessions per worker and evicted after 30 idle minutes on subsequent chat traffic. A busy flag excludes overlapping turns per session. Profile, cart and order state live in SQL. Restarting can lose chat constraints, choices and approvals. A shared state store with per-session locking is necessary before scaling beyond one worker. Rule-based mode recognizes a subset of natural phrasing. Search preferences and hard exclusions are separate from permanent profile changes.
 
 The server can enforce possession of a valid preview. An independent external client controls its own UI, so the ID alone cannot prove that a human saw the preview. Genie must enforce its own turn boundary.

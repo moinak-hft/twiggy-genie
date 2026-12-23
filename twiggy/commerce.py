@@ -1,12 +1,12 @@
 """One policy for discovery and direct cart writes. All money is integer INR."""
 
 import math
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 from sqlalchemy.orm.exc import StaleDataError
 
-from .catalog import Catalog, Dish, Profile, Restaurant
+from .catalog import Allergen, Catalog, Dish, Profile, Restaurant
 from .store import Account, Store
 
 # The eval contract only supplies a city. These are simulation coordinates.
@@ -57,6 +57,18 @@ def blocked(profile: Profile, restaurant: Restaurant, dish: Dish) -> str | None:
     return None
 
 
+class Preferences(BaseModel, extra="forbid"):
+    """Extra per-request restrictions can only narrow the profile's options."""
+
+    dish: str = Field("", max_length=80)
+    restaurant: str = Field("", max_length=100)
+    avoid: list[Allergen] = Field(default_factory=list)
+    jain: bool = False
+    max_spice: int = Field(5, ge=0, le=5)
+    sort: Literal["rating", "price", "eta"] = "rating"
+    replacing: str | None = None
+
+
 class Filters(BaseModel, extra="forbid"):
     cuisine: str | None = None
     veg_only: bool = False
@@ -100,17 +112,26 @@ class Commerce:
         self.store = store
 
     def search(
-        self, user_id: int, filters: Filters, restaurant_id: str | None = None
+        self,
+        user_id: int,
+        filters: Filters,
+        restaurant_id: str | None = None,
+        preferences: Preferences | None = None,
     ) -> Results:
+        pref = preferences or Preferences()
         with self.store.session() as session:
             user = session.get_one(Account, user_id)
             profile = Profile(**user.profile)
-            cart = self.snapshot(user)
+            if pref.replacing and pref.replacing not in user.cart:
+                raise ValueError("unknown_line")
+            cart = self.snapshot(user, omit=pref.replacing)
             remaining = profile.budget - cart.total
         if restaurant_id is not None and restaurant_id not in self.catalog.restaurants:
             raise ValueError("unknown_restaurant")
         matches = []
         for r in self.catalog.restaurants.values():
+            if pref.restaurant.casefold() not in r.name.casefold():
+                continue
             if cart.restaurant_id and r.id != cart.restaurant_id:
                 continue
             if restaurant_id is not None and r.id != restaurant_id:
@@ -125,6 +146,17 @@ class Commerce:
             travel = travel_minutes(r, destination(profile))
             options = []
             for d in self.catalog.menus[r.id]:
+                if (
+                    d.id == pref.replacing
+                    or pref.dish.casefold() not in d.name.casefold()
+                ):
+                    continue
+                if pref.jain and (not d.jain_friendly or d.veg_type != "veg"):
+                    continue
+                if d.spice_level > pref.max_spice or set(pref.avoid).intersection(
+                    d.allergens
+                ):
+                    continue
                 eta = d.prep_minutes + travel
                 if blocked(profile, r, d) or (filters.veg_only and d.veg_type != "veg"):
                     continue
@@ -140,6 +172,10 @@ class Commerce:
                 options.append(Option(**d.model_dump(), eta_minutes=eta))
             if options:
                 options.sort(key=lambda d: (-d.rating, d.eta_minutes, d.price, d.id))
+                if pref.sort != "rating":
+                    options.sort(
+                        key=lambda d: d.price if pref.sort == "price" else d.eta_minutes
+                    )
                 matches.append(
                     Match(
                         restaurant=r, dishes=options if restaurant_id else options[:1]
@@ -152,12 +188,22 @@ class Commerce:
                 m.restaurant.id,
             )
         )
+        if pref.sort != "rating":
+            matches.sort(
+                key=lambda m: (
+                    m.dishes[0].price
+                    if pref.sort == "price"
+                    else m.dishes[0].eta_minutes
+                )
+            )
         return Results(matches=matches if restaurant_id else matches[:5])
 
-    def snapshot(self, user: Account) -> Cart:
+    def snapshot(self, user: Account, omit: str | None = None) -> Cart:
         items = []
         restaurant_id = None
         for dish_id, qty in user.cart.items():
+            if dish_id == omit:
+                continue
             dish = self.catalog.dishes[dish_id]
             restaurant_id = dish.restaurant_id
             items.append(
@@ -178,7 +224,16 @@ class Commerce:
         with self.store.session() as session:
             return self.snapshot(session.get_one(Account, user_id))
 
-    def add(self, user_id: int, dish_id: str, quantity: int) -> Cart:
+    def add(
+        self,
+        user_id: int,
+        dish_id: str,
+        quantity: int,
+        *,
+        replace_id: str | None = None,
+        remove: bool = False,
+        expected_version: int | None = None,
+    ) -> Cart:
         if type(quantity) is not int or not 1 <= quantity <= 100:
             raise ValueError("invalid_quantity")
         dish = self.catalog.dishes.get(dish_id)
@@ -188,6 +243,21 @@ class Commerce:
         try:
             with self.store.session.begin() as session:
                 user = session.get_one(Account, user_id)
+                if expected_version is not None and expected_version != user.version:
+                    raise ValueError("cart_changed_refresh_first")
+                if replace_id or remove:
+                    if remove and replace_id or expected_version is None:
+                        raise ValueError("invalid_edit")
+                    target = dish_id if remove else replace_id
+                    if target not in user.cart:
+                        raise ValueError("unknown_line")
+                    # No intermediate clear. A rejected replacement rolls back this edit.
+                    user.cart = {
+                        key: count for key, count in user.cart.items() if key != target
+                    }
+                    if remove:
+                        session.flush()
+                        return self.snapshot(user)
                 reason = blocked(Profile(**user.profile), restaurant, dish)
                 if reason:
                     raise ValueError(reason)

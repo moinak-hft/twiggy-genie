@@ -19,7 +19,8 @@ from starlette.datastructures import Headers
 
 from .auth import RateLimit, account_routes, check_pin, credential
 from .catalog import Catalog, Profile
-from .commerce import CENTERS, Cart, Commerce, Filters, Quantity, Results
+from .chat import chat_routes
+from .commerce import CENTERS, Cart, Commerce, Filters, Preferences, Quantity, Results
 from .migrate import upgrade
 from .orders import (
     Identifier,
@@ -96,6 +97,7 @@ def create_app(database_url: str | None = None):
         min_rating: float = 0,
         max_eta_minutes: int | None = None,
         min_spice: int = 0,
+        preferences: Preferences | None = None,
     ) -> Results:
         """Top five open restaurants with one eligible dish each. Prices in INR, limits inclusive, rating for restaurant."""
         filters = Filters(
@@ -107,7 +109,10 @@ def create_app(database_url: str | None = None):
             min_spice=min_spice,
         )
         return await run_in_threadpool(
-            service.search, ctx.request_context.request.state.uid, filters
+            service.search,
+            ctx.request_context.request.state.uid,
+            filters,
+            preferences=preferences,
         )
 
     @mcp.tool()
@@ -121,10 +126,23 @@ def create_app(database_url: str | None = None):
         )
 
     @mcp.tool()
-    async def add_to_cart(ctx: Context, dish_id: str, quantity: Quantity = 1) -> Cart:
-        """Increment a dish by quantity after server checks. Does not place an order."""
+    async def add_to_cart(
+        ctx: Context,
+        dish_id: str,
+        quantity: Quantity = 1,
+        replace_id: str | None = None,
+        remove: bool = False,
+        expected_version: int | None = None,
+    ) -> Cart:
+        """Increment a dish. With expected_version from view_cart, replace_id swaps a line for the given quantity (same ID sets quantity), or remove deletes dish_id. Does not place an order."""
         return await run_in_threadpool(
-            service.add, ctx.request_context.request.state.uid, dish_id, quantity
+            service.add,
+            ctx.request_context.request.state.uid,
+            dish_id,
+            quantity,
+            replace_id=replace_id,
+            remove=remove,
+            expected_version=expected_version,
         )
 
     @mcp.tool()
@@ -204,6 +222,7 @@ def create_app(database_url: str | None = None):
         return JSONResponse({"detail": "Account changed. Refresh and retry."}, 409)
 
     app.include_router(account_routes(service, current_user))
+    app.include_router(chat_routes(service, orders, current_user, transport))
     static = Path(__file__).resolve().parents[1] / "web"
     app.mount("/assets", StaticFiles(directory=static), name="assets")
 

@@ -1,252 +1,570 @@
-"use strict";
-const $ = id => document.getElementById(id);
-let cities, mode, profile, preview, second, orderId, timer, busy = false;
+import { api, stream } from "./api.js";
+import {
+  $,
+  el,
+  icon,
+  button,
+  row,
+  describe,
+  dishCard,
+  renderCart,
+  reviewCard,
+  renderOrder,
+  traceLine,
+  nice,
+} from "./ui.js";
 
-function element(tag, text, className = "") {
-  const node = document.createElement(tag);
-  node.textContent = text;
-  node.className = className;
-  return node;
+let cities,
+  profile,
+  session,
+  cart,
+  mode,
+  review,
+  timer,
+  watcher,
+  toastTimer,
+  busy = false,
+  orderId,
+  lastStage,
+  sequence = 0;
+const emptyCart = () => ({ items: [], total: 0 });
+const defaultProfile = () => ({
+  city: "Bengaluru",
+  address: { label: "City centre", lat: cities.Bengaluru[0], lng: cities.Bengaluru[1] },
+  diet: "veg",
+  allergens: ["peanut"],
+  budget: 500,
+});
+function toast(message) {
+  clearTimeout(toastTimer);
+  $("toast").textContent = message;
+  $("toast").hidden = false;
+  toastTimer = setTimeout(() => ($("toast").hidden = true), 5000);
 }
-
-function action(text, handler, style = "") {
-  const button = element("button", text, style);
-  button.type = "button";
-  button.onclick = () => run(handler);
-  return button;
+function drawer(open) {
+  document.body.classList.toggle("drawer", open);
+  $("shade").hidden = !open;
+  if (open) $("closeCart").focus();
 }
-
-async function run(handler) {
-  if (busy) return;
-  busy = true;
-  $("message").hidden = true;
-  try {
-    await handler();
-  } catch (err) {
-    $("message").textContent = err.message;
-    $("message").hidden = false;
-  } finally {
-    busy = false;
+function home(show = true) {
+  $("genie").hidden = !show;
+  $("explore").hidden = show;
+  for (const id of ["ask", "browse"]) {
+    if ((id === "ask") === show) $(id).setAttribute("aria-current", "page");
+    else $(id).removeAttribute("aria-current");
   }
 }
-
-async function api(path, method = "GET", data) {
-  const response = await fetch("/api/" + path, {
-    method, headers: {"X-Twiggy-Client":"web","Content-Type":"application/json"},
-    body: data ? JSON.stringify(data) : undefined, cache:"no-store"
-  });
-  const value = await response.json();
-  if (!response.ok) {
-    if (response.status === 401 && profile) forget();
-    const detail = value.detail;
-    throw Error(Array.isArray(detail) ? detail.map(x => x.loc.at(-1) + " — " + x.msg).join(". ")
-      : (detail || "Request failed").replaceAll("_"," "));
-  }
-  return value;
-}
-
-function pinLabel() {
-  const [lat,lng] = cities[$("city").value];
-  $("pin").textContent = Number($("lat").value) === lat && Number($("lng").value) === lng
-    ? "City centre" : "Custom coordinates";
-}
-
-function resetPin() {
-  [$("lat").value,$("lng").value] = cities[$("city").value];
-  pinLabel();
-}
-
-function form(next) {
-  mode = next;
-  const editing = mode === "edit", login = mode === "login";
-  $("kitchen").hidden = true;
-  $("welcome").hidden = false;
-  $("edit").hidden = true;
-  $("logout").hidden = !editing;
-  $("heading").textContent = editing ? "Delivery profile" : login ? "Welcome back" : "Create your account";
-  $("intro").hidden = editing;
-  $("credentials").hidden = editing;
-  $("email").disabled = $("password").disabled = editing;
-  $("password").autocomplete = login ? "current-password" : "new-password";
-  $("preferences").disabled = $("preferences").hidden = login;
-  $("switch").textContent = editing ? "Back to menu" : login ? "Create an account" : "Already registered? Sign in";
-  $("submit").textContent = editing ? "Save profile" : login ? "Sign in →" : "Create account →";
-  if (editing) {
-    for (const key of ["city","diet","budget"]) $(key).value = profile[key];
-    for (const key of ["lat","lng","label"]) $(key).value = profile.address[key];
-    for (const box of $("allergens").querySelectorAll("input")) box.checked = profile.allergens.includes(box.value);
-    pinLabel();
-  }
-}
-
-function forget() {
-  clearTimeout(timer);
-  profile = preview = second = orderId = null;
-  $("identity").reset();
-  $("filters").reset();
-  $("order").replaceChildren();
+function resetThread() {
+  review = null;
+  $("prompt").value = "";
+  $("turns").replaceChildren();
+  $("thread").hidden = true;
+  $("hero").hidden = $("inspire").hidden = false;
   $("matches").replaceChildren();
-  $("cart").replaceChildren();
-  resetPin();
-  form("login");
+  $("filters").reset();
+  shortcuts();
+  home();
 }
-
-async function save() {
-  const payload = {email:$("email").value.trim(), password:$("password").value};
-  if (mode !== "login") {
-    payload.profile = {
-      city:$("city").value, diet:$("diet").value, budget:+$("budget").value,
-      address:{label:$("label").value,lat:+$("lat").value,lng:+$("lng").value},
-      allergens:Array.from($("allergens").querySelectorAll("input:checked"), x=>x.value)
-    };
-  }
-  if (mode === "edit") await api("profile","PUT",payload.profile);
-  else await api("auth/"+mode,"POST",payload);
-  $("password").value = "";
-  await enter();
+async function reset() {
+  if (session) await api("chat", "DELETE");
+  resetThread();
+  window.scrollTo(0, 0);
 }
-
+function showCart(c) {
+  cart = c;
+  renderCart(c, send);
+}
+function update() {
+  describe(profile);
+  $("login").querySelector("span").textContent = session && !session.guest ? "Account" : "Sign in";
+  $("login").setAttribute("aria-label", $("login").textContent);
+  showCart(cart);
+}
+function clearOrder() {
+  clearTimeout(timer);
+  watcher?.abort();
+  orderId = lastStage = null;
+  $("tracking").hidden = true;
+  $("tracking").replaceChildren();
+}
+function forget() {
+  clearOrder();
+  session = null;
+  profile = defaultProfile();
+  cart = emptyCart();
+  $("identity").reset();
+  resetThread();
+  update();
+  drawer(false);
+  $("modal").close();
+}
 async function enter() {
-  profile = await api("profile");
-  $("welcome").hidden = true;
-  $("kitchen").hidden = $("edit").hidden = $("logout").hidden = false;
-  $("location").textContent = profile.city + " · " + profile.address.label + " · " + profile.diet;
-  await refresh();
-}
-
-async function search() {
-  const params = new URLSearchParams();
-  for (const [field,key] of [["cuisine","cuisine"],["price","max_price"],["eta","max_eta_minutes"]]) {
-    if ($(field).value) params.set(key,$(field).value);
-  }
-  if ($("spice").checked) params.set("min_spice",4);
-  const {matches} = await api("restaurants?"+params);
-  const host = $("matches");
-  host.replaceChildren();
-  if (!matches.length) host.append(element("p","No more matches. Check your filters, remaining budget or active restaurant.","muted"));
-  for (const {restaurant:r,dishes} of matches) {
-    const d = dishes[0], card = element("div","","item"), info = element("div","");
-    info.append(element("h3",d.name),element("p",r.name+" · "+r.rating+" ★ · "+d.eta_minutes+" min","muted"),
-      element("p",d.veg_type+" · Spice "+d.spice_level+"/5 · "+(d.allergens.join(", ") || "No listed allergens"),"muted"));
-    card.append(info,action("Add ₹"+d.price,async()=>{
-      await api("cart","POST",{dish_id:d.id});
-      await refresh();
-    }));
-    host.append(card);
-  }
-}
-
-async function refresh() {
-  preview = second = null;
-  const cart = await api("cart");
-  const host = $("cart");
-  host.replaceChildren();
-  for (const line of cart.items) {
-    const row = element("div","","row");
-    row.append(element("span",line.quantity+" × "+line.name),element("b","₹"+line.unit_price*line.quantity));
-    host.append(row);
-  }
-  host.append(element("p","₹"+cart.total+" of ₹"+cart.budget+" budget","muted"));
-  if (cart.items.length) {
-    const controls = element("div","","actions");
-    controls.append(action("Review order",review,"primary"),action("Clear",async()=>{
-      await api("cart","DELETE");
-      await refresh();
-    }));
-    host.append(controls);
-  }
-  await search();
-}
-
-async function review() {
-  preview = await api("orders/preview","POST");
-  second = null;
-  showPreview();
-}
-
-function showPreview() {
-  const box = $("cart");
-  box.replaceChildren(element("h3",second ? "Confirm high-value order again" : "Review your delivery"));
-  for (const line of preview.items) box.append(element("p",line.quantity+" × "+line.name));
-  box.append(element("p",preview.delivery_label+" · "+preview.city+" · "+preview.eta_minutes+" min","muted"));
-  if (preview.requires_second_confirmation) box.append(element("p","Over ₹2,000 · Two approvals required","muted"));
-  const controls = element("div","","actions");
-  controls.append(action((second?"Confirm again ₹":"Confirm ₹")+preview.total,approve,"primary"),action("Back",refresh));
-  box.append(controls);
-}
-
-async function approve() {
-  const result = await api("orders","POST",{confirmation_id:preview.confirmation_id,second_confirmation_id:second});
-  if (result.status === "REQUIRES_SECOND_CONFIRMATION") {
-    second = result.second_confirmation_id;
-    showPreview();
+  clearOrder();
+  const who = await api("session");
+  if (!who.authenticated) {
+    forget();
     return;
   }
-  if (result.status !== "PLACED") throw Error("Please review your order again.");
-  orderId = result.order_id;
-  await track();
-  await refresh();
+  const [p, c] = await Promise.all([api("profile"), api("cart")]);
+  session = who;
+  profile = p;
+  cart = c;
+  resetThread();
+  update();
+  if (who.order_id) await track(await api("orders/" + who.order_id));
 }
-
-async function track() {
+async function ensure() {
+  if (!session) {
+    await api("auth/guest", "POST", profile);
+    session = { guest: true };
+    update();
+  }
+}
+async function run(fn) {
+  if (busy) {
+    toast("Please wait for the current request to finish.");
+    return;
+  }
+  busy = true;
+  $("error").hidden = $("toast").hidden = true;
+  $("send").disabled = $("save").disabled = true;
+  try {
+    await fn();
+  } catch (e) {
+    if (e.status === 401 && session && mode !== "login") forget();
+    if ($("modal").open) {
+      $("error").textContent = e.message;
+      $("error").hidden = false;
+    } else toast(e.message);
+  } finally {
+    busy = false;
+    $("send").disabled = $("save").disabled = false;
+  }
+}
+function pin() {
+  const [lat, lng] = cities[$("city").value];
+  $("pin").textContent =
+    +$("lat").value === lat && +$("lng").value === lng ? "City centre" : "Custom coordinates";
+}
+function centre() {
+  [$("lat").value, $("lng").value] = cities[$("city").value];
+  pin();
+}
+function form(next) {
+  mode = next;
+  drawer(false);
+  const edit = mode === "edit",
+    login = mode === "login";
+  $("heading").textContent = edit
+    ? "Taste & delivery"
+    : login
+      ? "Welcome back"
+      : "Create your account";
+  $("credentials").hidden = $("credentials").disabled = edit;
+  $("preferences").hidden = $("preferences").disabled = login;
+  $("password").autocomplete = login ? "current-password" : "new-password";
+  $("error").hidden = true;
+  $("coords").open = false;
+  $("switch").hidden = edit && session && !session.guest;
+  $("logout").hidden = !edit || !session;
+  $("switch").textContent = login ? "Create an account" : "Already registered? Sign in";
+  $("logout").textContent = session?.guest ? "End guest session" : "Sign out";
+  $("save").textContent = edit ? "Save preferences" : login ? "Sign in" : "Create account";
+  $("accountNote").textContent = edit
+    ? "Allergen labels come from the simulation dataset. ETA uses the pin, not the address text."
+    : session?.guest
+      ? "Signing in or registering starts a separate cart. Your guest cart won’t transfer."
+      : "Simulated orders only. Use sample details.";
+  if (!login) {
+    for (const id of ["city", "diet", "budget"]) $(id).value = profile[id];
+    for (const id of ["lat", "lng", "label"]) $(id).value = profile.address[id];
+    for (const b of $("allergens").querySelectorAll("input"))
+      b.checked = profile.allergens.includes(b.value);
+    pin();
+  }
+  $("modal").showModal();
+}
+async function save() {
+  const p = {
+    city: $("city").value,
+    diet: $("diet").value,
+    budget: +$("budget").value,
+    address: { label: $("label").value, lat: +$("lat").value, lng: +$("lng").value },
+    allergens: Array.from($("allergens").querySelectorAll(":checked"), (b) => b.value),
+  };
+  if (mode === "edit") {
+    if (session) {
+      await api("profile", "PUT", p);
+      await api("chat", "DELETE");
+    } else {
+      profile = p;
+      await ensure();
+    }
+  } else {
+    const body = { email: $("email").value.trim(), password: $("password").value };
+    if (mode === "signup") body.profile = p;
+    await api("auth/" + mode, "POST", body);
+  }
+  $("password").value = "";
+  $("modal").close();
+  mode = null;
+  await enter();
+}
+function shortcuts() {
+  const box = $("shortcuts");
+  box.replaceChildren();
+  for (const [label, glyph, part] of [
+    ["Under ₹300", "Wallet", "under ₹300"],
+    ["Veg only", "Leaf", "vegetarian"],
+    ["30 min", "Clock3", "within 30 minutes"],
+  ]) {
+    const b = button(
+      label,
+      () => {
+        const text = $("prompt").value;
+        $("prompt").value = (text.includes(part) ? text.replace(part, "") : text + " " + part).trim();
+        $("prompt").dispatchEvent(new Event("input"));
+        $("prompt").focus();
+      },
+      "pill",
+      glyph,
+    );
+    b.dataset.phrase = part;
+    box.append(b);
+  }
+}
+const ideas = [
+  [
+    ["Street eats\nunder ₹200", "Show me street food under ₹200"],
+    ["Something\nspicy", "Show me something spicy under ₹300"],
+    ["A sweet\nfinish", "Find me a dessert"],
+  ],
+  [
+    ["Quick\nsnacks", "Find the fastest street food"],
+    ["Chinese\nclassics", "Show me Chinese food"],
+    ["Dessert\nunder ₹150", "Find desserts under ₹150"],
+  ],
+  [
+    ["Budget\nbites", "Show me the cheapest dishes"],
+    ["Noodle\ncravings", "Find noodles"],
+    ["Gulab\njamun", "Show me gulab jamun"],
+  ],
+];
+function inspire() {
+  const box = $("starters");
+  box.replaceChildren();
+  ideas[sequence % ideas.length].forEach(([title, prompt], i) => {
+    const b = button("", () => send(prompt), "starter " + ["snacks", "noodles", "sweets"][i]);
+    const arrow = el("span", "", "circle");
+    arrow.append(icon("ArrowUpRight"));
+    b.append(el("strong", title), el("div", "", "food"), arrow);
+    box.append(b);
+  });
+}
+async function search() {
+  await ensure();
+  home(false);
+  drawer(false);
+  const params = new URLSearchParams();
+  for (const [id, key] of [
+    ["cuisine", "cuisine"],
+    ["price", "max_price"],
+    ["eta", "max_eta_minutes"],
+  ]) {
+    if ($(id).value) params.set(key, $(id).value);
+  }
+  if ($("spice").checked) params.set("min_spice", "4");
+  const data = await api("restaurants?" + params);
+  $("matches").replaceChildren();
+  for (const m of data.matches) {
+    const card = dishCard({ ...m.dishes[0], restaurant: m.restaurant.name }, send);
+    $("matches").append(card);
+  }
+  if (!data.matches.length)
+    $("matches").append(
+      el(
+        "p",
+        "No eligible dishes. Try wider filters or check the kitchen and remaining budget in your cart.",
+        "panel",
+      ),
+    );
+}
+function track(order, pushed = false) {
+  const id = order.order_id;
   clearTimeout(timer);
-  const id = orderId;
-  const receipt = await api("orders/"+id);
-  if (!orderId || id !== orderId) return;
-  $("order").replaceChildren(element("small","LATEST ORDER"),element("h3",receipt.status.replaceAll("_"," ")),
-    element("p","₹"+receipt.total+" · "+receipt.delivery_label,"muted"));
-  if (["PLACED","ACCEPTED","PREPARING"].includes(receipt.status)) {
-    $("order").append(action("Cancel order",async()=>{
-      await api("orders/"+id+"/cancel","POST");
-      await track();
-    },"link"));
+  if (lastStage && orderId === id && lastStage !== order.status && !$("thread").hidden) {
+    $("turns").append(el("div", "Order update · " + nice(order.status), "safe"));
   }
-  if (!["CANCELLED","DELIVERED"].includes(receipt.status)) {
-    timer = setTimeout(()=>track().catch(()=>{ $("order").append(action("Refresh order",track)); }),3000);
-  }
+  orderId = id;
+  lastStage = order.status;
+  renderOrder(order, send);
+  showCart(cart);
+  if (pushed) return;
+  watcher?.abort();
+  if (["DELIVERED", "CANCELLED"].includes(order.status)) return;
+  watcher = new AbortController();
+  const { signal } = watcher;
+  const watch = () =>
+    stream(
+      null,
+      (kind, value) => {
+        if (!signal.aborted && kind === "order" && value.status !== lastStage) track(value, true);
+      },
+      { id, signal },
+    ).catch((e) => {
+      if (signal.aborted) return;
+      if (e.status === 401) {
+        forget();
+        return;
+      }
+      timer = setTimeout(watch, 5000);
+    });
+  watch();
 }
-
-async function start() {
+function reply(label) {
+  const question = el("div", label, "question");
+  const box = el("div", "", "reply"),
+    logo = el("img");
+  logo.src = "/assets/mark.svg";
+  logo.alt = "";
+  const body = el("div", "", "replyBody"),
+    meta = el("span", "Connecting…", "model");
+  const header = row(el("b", "Genie"), meta);
+  const trace = el("div", "", "trace");
+  trace.hidden = true;
+  trace.append(el("small", "MCP TOOL CALLS"));
+  const answer = el("p", "", "answer");
+  body.append(header, trace, answer);
+  box.append(logo, body);
+  $("turns").append(question, box);
+  const spin = () => meta.prepend(icon("LoaderCircle", "spin"));
+  spin();
+  let finishCall,
+    quantity = 1,
+    model = "",
+    shouldFollow = true;
+  function follow() {
+    if (!shouldFollow) return;
+    const bottom = box.getBoundingClientRect().bottom - $("compose").getBoundingClientRect().top;
+    if (bottom > 0) window.scrollBy(0, bottom + 20);
+  }
+  const pause = (ev) => {
+    if (ev.deltaY < 0) shouldFollow = false;
+  };
+  window.addEventListener("wheel", pause);
+  requestAnimationFrame(() => question.scrollIntoView({ block: "start" }));
+  return {
+    event(kind, data) {
+      if (kind === "model") {
+        model = data;
+        meta.textContent = data;
+        spin();
+      }
+      if (kind === "limits") {
+        quantity = data.quantity;
+        const limits = el("div", "", "tags");
+        for (const label of [
+          data.jain ? "Jain" : data.veg ? "Vegetarian" : "",
+          data.cuisine,
+          data.heat !== "any" && nice(data.heat),
+          data.minutes && data.minutes + " min",
+          data.budget && "Up to ₹" + data.budget,
+          ...data.avoid.map((a) => "No " + nice(a).toLowerCase()),
+        ]) {
+          if (label) limits.append(el("span", label, "tag"));
+        }
+        if (limits.childElementCount) trace.before(limits);
+      }
+      if (kind === "tool") {
+        trace.hidden = false;
+        finishCall = traceLine(trace, data);
+        meta.textContent = model || "Using tools";
+        spin();
+      }
+      if (kind === "result") finishCall(data);
+      if (kind === "cart") showCart(data);
+      if (kind === "order") track(data);
+      if (kind === "choices") {
+        const list = el("div", "", "choices");
+        data.forEach((d) => list.append(dishCard(d, send, quantity)));
+        body.append(list);
+        shouldFollow = false;
+      }
+      if (kind === "text") answer.textContent += data;
+      if (kind === "preview") {
+        review = data.review;
+        body.append(reviewCard(data, send));
+      }
+      if (kind === "notice" || kind === "error") body.append(el("p", data, "muted"));
+      if (kind === "error") {
+        review = null;
+        body.querySelector(".preview .actions")?.remove();
+      }
+      if (kind !== "choices") follow();
+    },
+    finish() {
+      window.removeEventListener("wheel", pause);
+      meta.textContent = model || "MCP";
+      if (!answer.textContent) answer.hidden = true;
+      follow();
+    },
+  };
+}
+function send(message, label = message) {
+  if (!message.trim()) return;
+  return run(async () => {
+    await ensure();
+    drawer(false);
+    home();
+    $("hero").hidden = $("inspire").hidden = true;
+    $("thread").hidden = false;
+    $("prompt").value = "";
+    shortcuts();
+    for (const node of document.querySelectorAll(".preview .actions")) node.remove();
+    const body = { message, review };
+    review = null;
+    const turn = reply(label);
+    $("send").replaceChildren(icon("LoaderCircle", "spin"));
+    try {
+      await stream(body, turn.event);
+    } catch (e) {
+      review = null;
+      turn.event("error", "Connection interrupted. Please check your cart before trying again.");
+      if (e.status !== 401) await enter();
+      throw e;
+    } finally {
+      turn.finish();
+      $("send").replaceChildren(icon("ArrowUp"));
+    }
+  });
+}
+function theme(dark) {
+  document.documentElement.toggleAttribute("data-dark", dark);
+  $("theme").replaceChildren(icon(dark ? "Sun" : "Moon"));
+}
+async function boot() {
+  for (const node of document.querySelectorAll("[data-i]")) node.replaceWith(icon(node.dataset.i));
+  theme(localStorage.getItem("theme") === "dark");
+  $("theme").onclick = () => {
+    const dark = !document.documentElement.hasAttribute("data-dark");
+    theme(dark);
+    localStorage.setItem("theme", dark ? "dark" : "light");
+  };
   cities = await api("cities");
-  for (const city of Object.keys(cities)) $("city").add(new Option(city,city));
-  for (const name of ["Biryani","Chinese","Desserts","Healthy","North Indian","Seafood","South Indian","Street Food"])
-    $("cuisine").add(new Option(name,name));
-  for (const name of ["Dairy","Egg","Gluten","Peanut","Shellfish","Soy","Tree nut"]) {
-    const label = element("label",name), field = document.createElement("input");
-    field.type = "checkbox";
-    field.value = name.toLowerCase().replace(" ","_");
-    label.prepend(field);
+  for (const city of Object.keys(cities)) $("city").add(new Option(city, city));
+  for (const c of [
+    "Biryani",
+    "Chinese",
+    "Desserts",
+    "Healthy",
+    "North Indian",
+    "Seafood",
+    "South Indian",
+    "Street Food",
+  ])
+    $("cuisine").add(new Option(c, c));
+  for (const a of ["dairy", "gluten", "soy", "peanut", "tree_nut", "egg", "shellfish"]) {
+    const label = el("label", nice(a)),
+      box = el("input");
+    box.type = "checkbox";
+    box.value = a;
+    label.prepend(box);
     $("allergens").append(label);
   }
-  $("city").onchange = $("resetPin").onclick = resetPin;
-  $("locate").onclick = () => {
-    if (!navigator.geolocation) {
-      $("message").textContent = "Location unavailable. Enter coordinates manually.";
-      $("message").hidden = false;
-      return;
-    }
-    $("locate").disabled = true;
-    navigator.geolocation.getCurrentPosition(({coords}) => {
-      $("lat").value = coords.latitude.toFixed(5);
-      $("lng").value = coords.longitude.toFixed(5);
-      $("locate").disabled = false;
-      $("message").hidden = true;
-      pinLabel();
-    }, () => {
-      $("locate").disabled = false;
-      $("message").textContent = "Location unavailable. Enter coordinates or choose the city centre.";
-      $("message").hidden = false;
-    }, {timeout:10000});
+  inspire();
+  forget();
+  try {
+    await enter();
+  } catch (e) {
+    if (e.status !== 401) throw e;
+  }
+  $("city").onchange = $("resetPin").onclick = centre;
+  $("lat").oninput = $("lng").oninput = pin;
+  $("locate").onclick = () =>
+    navigator.geolocation.getCurrentPosition(
+      (p) => {
+        $("lat").value = p.coords.latitude;
+        $("lng").value = p.coords.longitude;
+        pin();
+      },
+      () => {
+        $("error").textContent = "Location unavailable. Enter coordinates or use the city centre.";
+        $("error").hidden = false;
+      },
+      { timeout: 8000 },
+    );
+  $("close").onclick = () => $("modal").close();
+  $("modal").onclose = () => {
+    $("password").value = "";
+    mode = null;
   };
-  $("lng").oninput = $("lat").oninput = pinLabel;
-  $("identity").onsubmit = e => { e.preventDefault(); run(save); };
-  $("filters").onsubmit = e => {e.preventDefault(); run(search);};
-  $("edit").onclick = () => form("edit");
-  $("switch").onclick = () => mode==="edit" ? run(enter) : form(mode==="login"?"signup":"login");
-  $("logout").onclick = () => run(async()=>{await api("auth/logout","POST"); forget();});
-  resetPin();
-  form("signup");
-  const res = await fetch("/api/profile",{headers:{"X-Twiggy-Client":"web"},cache:"no-store"});
-  if (res.ok) await enter();
+  $("switch").onclick = () => form(mode === "login" ? "signup" : "login");
+  $("identity").onsubmit = (e) => {
+    e.preventDefault();
+    run(save);
+  };
+  $("login").onclick = () => {
+    if (!busy) form(!session || session.guest ? "login" : "edit");
+  };
+  $("edit").onclick = $("address").onclick = () => {
+    if (!busy) form("edit");
+  };
+  $("logout").onclick = () =>
+    run(async () => {
+      await api("auth/logout", "POST");
+      forget();
+    });
+  $("new").onclick = $("brand").onclick = () => run(reset);
+  $("clear").onclick = () =>
+    run(async () => {
+      showCart(await api("cart", "DELETE"));
+      await reset();
+    });
+  $("openCart").onclick = () => drawer(true);
+  $("closeCart").onclick = $("shade").onclick = () => drawer(false);
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") drawer(false);
+  });
+  $("ask").onclick = $("back").onclick = () => {
+    home();
+    $("prompt").focus();
+  };
+  $("browse").onclick = () => run(search);
+  $("filters").onsubmit = (e) => {
+    e.preventDefault();
+    run(search);
+  };
+  $("shuffle").onclick = () => {
+    sequence++;
+    inspire();
+  };
+  $("prompt").oninput = () => {
+    for (const b of $("shortcuts").children)
+      b.setAttribute("aria-pressed", $("prompt").value.includes(b.dataset.phrase));
+  };
+  $("compose").onsubmit = (e) => {
+    e.preventDefault();
+    send($("prompt").value.trim());
+  };
+  $("prompt").onkeydown = (e) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      $("compose").requestSubmit();
+    }
+  };
+  window.addEventListener("focus", async () => {
+    if (busy || !session || $("modal").open) return;
+    try {
+      const fresh = await api("cart");
+      if (!busy && fresh.version !== cart.version) {
+        review = null;
+        document.querySelector(".preview .actions")?.remove();
+        showCart(fresh);
+        toast("Cart refreshed. Review it again before checkout.");
+      }
+    } catch (e) {
+      if (e.status === 401) forget();
+    }
+  });
 }
-run(start);
+boot().catch((e) => toast(e.message + " · Please reload."));

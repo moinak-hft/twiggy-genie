@@ -23,11 +23,26 @@ uv run --locked python smoke.py
 
 It creates a fresh evaluation user, initializes MCP, lists schemas and exercises all eight tools. For sample 1 it supplies the filters directly. Expected first match is D2114 at INR 272 with a simulated ETA of 20 minutes. D0010 must fail for this profile. The script simulates consent for this test account, checks that replay fails, then tracks and cancels the order.
 
+## Try the agent
+
+Open [Ask Genie](http://127.0.0.1:8000/). The first message or Explore request creates an isolated guest session if you are signed out. The demo starts in Bengaluru with a vegetarian profile, ₹500 and peanut excluded. Edit the taste profile or select the city before searching. On a phone open the shopping bag for the cart and preferences. Signing in replaces the guest session and does not transfer its cart.
+
+For local model inference start Ollama with `qwen3.5:9b` installed. Check availability with `ollama list`. Set `TWIGGY_MODEL` to another installed model that supports structured JSON and streaming if needed. The server calls [Ollama chat](https://docs.ollama.com/api/chat) on loopback by default. A cold model may take longer to load. If parsing fails or the model is unavailable, **Quick search · rules** uses a narrower phrase parser. The recommendation sentence can fall back to a catalogue summary. No paid API key is required.
+
+1. Try “Something spicy under ₹300 in 30 minutes, vegetarian and no peanuts”. Expand the tool rows to inspect filters and timings. Choose a result or reply “add the first one”.
+2. Try “make it two”. The two ₹272 portions would exceed the requested ceiling. The quantity stays unchanged. Use **Review order** for a new preview. An explicit “yes” for that preview is required. “No” keeps the cart.
+3. Try “track order” or “cancel order” before dispatch. Stage changes also stream back automatically. **New chat** clears the temporary conversation constraints and choices while keeping the cart and saved profile.
+4. For a successful edit, clear the cart and set a ₹1,000 profile budget. Try “order spicy dosa”, “make it two”, then “swap the dosa for something less spicy”. Actual options depend on the city and delivery pin.
+
+The browser uses POST /api/chat with a JSON message and an optional review ticket. It consumes a server-sent event stream. GET /api/orders/{order_id}/events pushes the owner's simulator changes. DELETE /api/chat resets transient conversation state. The app keeps no message transcript after a reload. The server remembers active filters for up to 30 minutes of inactivity in a single worker. Request constraints belong to that conversation. Save persistent exclusions in your profile. Use synthetic details and verify catalogue labels in this simulation.
+
+For the optional browser test, install Node, Microsoft Edge and Playwright (tested with 1.62.1). From a workspace with Playwright available run `node tests/browser.cjs http://127.0.0.1:8000` against a disposable local server. It creates test identities, waits for a live stage change and cancels a simulated order. Ordinary app use requires no Node build step.
+
 ## Sign up and try the web app
 
 Open [Twiggy Genie](http://127.0.0.1:8000/) in a browser. For a test login, register a fresh email with a unique 12–128 character password. No shared password, email verification or real payment is needed. Use sample details. Try Bengaluru, vegetarian, peanut excluded and a ₹500 budget. Enter a delivery label, then expand **Delivery pin**. Select the city centre, supply coordinates or opt in to browser location. Labels are for display. Only the pin sets the distance. Use the profile button to change it later.
 
-For a reproducible example, use the pin 12.98349, 77.57642. Search for spicy dishes up to ₹299 in 12 minutes. The ₹272 D2114 dosa is at the pin. The same dish takes 20 simulated minutes from the default Bengaluru centre. Review, confirm, track and cancel from the cart. The current web app uses REST. The conversational MCP client is a later milestone.
+For a reproducible example, use the pin 12.98349, 77.57642. Search in Explore for spicy dishes up to ₹299 in 12 minutes. The ₹272 D2114 dosa is at the pin. The same dish takes 20 simulated minutes from the default Bengaluru centre. Explore uses REST for search. Cart additions and checkout in the web app use the conversational MCP client.
 
 | Endpoint | Behavior |
 |---|---|
@@ -98,10 +113,10 @@ Repeat the last GET to see progress. To cancel instead, run `Invoke-RestMethod -
 | Area | Implemented | Remaining |
 |---|---|---|
 | Identity | Signup, login, logout, profile editing, evaluation tokens | Email verification and account recovery |
-| Commerce | PostgreSQL, address-pin ETA, search, menus, cart adds/clear, checkout, tracking, cancellation | Individual line edits |
+| Commerce | PostgreSQL, address-pin ETA, search, menus, line edits, atomic swaps, checkout, tracking, cancellation | Public deployment verification |
 | MCP | search_restaurants, get_menu, add_to_cart, view_cart and the four checkout tools above, verified locally | Hosted HTTPS verification |
-| Policy | City, open flag, diet, allergens, cumulative profile budget, description exclusion, checkout revalidation and an extra challenge above INR 2,000 | Persisted request-specific constraints and human approval in Genie |
-| Genie | Protocol client in smoke.py and browser checkout using REST | Conversational agent, streaming trace, clarification and confirmation in chat |
+| Policy | City, open flag, diet, allergens, cumulative budget, description exclusion, revalidation, separate approval and a second challenge above INR 2,000 | Long-term conversation preferences |
+| Genie | Ollama, scoped rules fallback, clarification, streaming replies, live MCP traces, cart, previews and order events | Hosted model configuration, broader language coverage |
 | Evaluation | Local regression suite and MCP smoke check | End-to-end intent runner, metrics and deployed checks |
 
 ## Evaluation status
@@ -114,5 +129,7 @@ No end-to-end agent scores yet. The local suite exercises catalogue integrity, i
 - 21 Dec 2026 — Day 2 work began early. Codex implemented the order workflow and tests, checked the local MCP server with Inspector, and updated these notes. The checkout simulator uses no LLM.
 
 - 22 Dec 2026 — Day 3 work began early. Codex added password authentication, pin-based ETA, PostgreSQL migrations, a browser interface and deployment files. Local tests covered SQLite, PostgreSQL and Edge. Public deployment is pending.
+
+- 22 Dec 2026 — Day 4 development began. Codex implemented the conversational client, UI, atomic edits, status streams and tests. The built-in image generation tool supplied the food artwork. The app uses self-hosted Plus Jakarta Sans, Fraunces and Lucide icons with licenses under web/. Ollama runs local language inference when available.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for data flow, assumptions and order guarantees.

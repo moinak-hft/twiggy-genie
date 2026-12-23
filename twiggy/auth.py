@@ -100,6 +100,15 @@ def account_routes(service: Commerce, current_user) -> APIRouter:
     throttle = RateLimit(12)
     identity = Depends(current_user)
 
+    @router.post("/auth/guest", dependencies=[Depends(RateLimit(30))])
+    def guest(body: DeliveryProfile, request: Request, response: Response):
+        check_pin(body)
+        if request.headers.get("x-twiggy-client") != "web":
+            raise HTTPException(400, "Use the web client.")
+        if store.authenticate(credential(request)) is not None:
+            raise HTTPException(409, "Sign out before trying a guest session.")
+        return result(request, response, store.issue(body))
+
     @router.post("/auth/signup", status_code=201, dependencies=[Depends(throttle)])
     def signup(body: Signup, request: Request, response: Response):
         check_pin(body.profile)
