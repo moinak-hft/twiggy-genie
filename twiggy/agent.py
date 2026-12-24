@@ -8,10 +8,11 @@ from dataclasses import dataclass, field
 
 import httpx
 
-from .commerce import destination, travel_minutes
-from .intent import FOODS, NUMBER, Intent, Language, count, extract
+from .hinglish import confirms, normalize
+from .intent import FOODS, NUMBER, Intent, Language, count, extract, unsafe_request
 
 PROBLEMS = {
+    "delivery_limit": "That dish would miss your active delivery limit. Try a faster option.",
     "over_budget": "That would exceed your budget. Would you like something cheaper?",
     "allergen_conflict": "This conflicts with a saved allergy. Can I suggest an alternative?",
     "diet_conflict": "That dish conflicts with your dietary profile. Try another dish.",
@@ -36,6 +37,7 @@ class Conversation:
     order_id: str | None = None
     touched: float = field(default_factory=time.monotonic)
     busy: bool = False
+    hinglish: bool = False
 
 
 class Refusal(Exception):
@@ -44,24 +46,53 @@ class Refusal(Exception):
 
 class Agent:
     def __init__(
-        self, session, language: Language, state: Conversation, catalog, emit, profile
+        self,
+        session,
+        language: Language,
+        state: Conversation,
+        catalog,
+        emit,
+        profile,
+        limits,
+        history,
     ):
         self.session, self.language = session, language
         self.state, self.catalog, self.emit = state, catalog, emit
         self.profile = profile
+        self.limits, self.history = limits, history
+
+    def local(self, en, hi):
+        return hi if self.state.hinglish else en
+
+    def restrictions(self):
+        return self.limits.tighten(self.state.wish)
 
     def say(self, text):
         self.emit("text", text)
 
     async def call(self, name, **args):
         started = time.monotonic()
-        public = {k: v for k, v in args.items() if "confirmation" not in k}
+        public = {
+            k: v for k, v in args.items() if "confirmation" not in k and k != "limits"
+        }
         self.emit("tool", {"name": name, "args": public})
         result = await self.session.call_tool(name, args)
         elapsed = round((time.monotonic() - started) * 1000)
         self.emit("result", {"name": name, "ms": elapsed, "ok": not result.isError})
         if result.isError:
             error = " ".join(getattr(c, "text", "") for c in result.content)
+            if self.state.hinglish and any(
+                code in error
+                for code in (
+                    "allergen_conflict",
+                    "diet_conflict",
+                    "over_budget",
+                    "delivery_limit",
+                )
+            ):
+                raise Refusal(
+                    "Yeh dish aapki diet, allergy, budget ya time limit se match nahi karti. Koi aur dish try karein?"
+                )
             raise Refusal(
                 next(
                     (msg for key, msg in PROBLEMS.items() if key in error),
@@ -73,56 +104,63 @@ class Agent:
             self.emit("cart", data)
         return data
 
-    def validate(self, items, wish):
+    def validate(self, items):
+        limits = self.restrictions()
         total = 0
         for did, qty in items.items():
             d = self.catalog.dishes.get(did)
             if not d or not 1 <= qty <= 100:
                 raise Refusal(
-                    "Please select an available dish and a quantity from 1 to 100."
-                )
-            if (
-                set(wish.avoid).intersection(d.allergens)
-                or ((wish.veg or wish.jain) and d.veg_type != "veg")
-                or (wish.jain and not d.jain_friendly)
-            ):
-                raise Refusal(
-                    "That conflicts with your dietary request. Choose a different dish or remove the conflicting item."
-                )
-            if wish.minutes:
-                restaurant = self.catalog.restaurants[d.restaurant_id]
-                if (
-                    d.prep_minutes
-                    + travel_minutes(restaurant, destination(self.profile))
-                    > wish.minutes
-                ):
-                    raise Refusal(
-                        "That would miss your requested ETA. Choose a faster dish or update your time limit."
+                    self.local(
+                        "Please select an available dish and a quantity from 1 to 100.",
+                        "Menu se dish aur 1 se 100 ke beech quantity chuniye.",
                     )
+                )
+            restaurant = self.catalog.restaurants[d.restaurant_id]
+            reason = limits.conflict(d, self.profile, restaurant)
+            if reason:
+                raise Refusal(
+                    self.local(
+                        PROBLEMS[reason],
+                        "Yeh dish diet, allergy ya time limit se match nahi karti. Koi aur dish try karein?",
+                    )
+                )
             total += d.price * qty
-        if wish.budget is not None and total > wish.budget:
+        cap = limits.cap(self.profile)
+        if total > cap:
             raise Refusal(
-                f"That would cost ₹{total}, above your ₹{wish.budget} limit. Would you like a cheaper option?"
+                self.local(
+                    f"That would cost ₹{total}, above your ₹{cap} limit. Would you like a cheaper option?",
+                    f"₹{total} ka total aapki ₹{cap} limit se zyada hai. Sasta option dikhaun?",
+                )
             )
-        return total
 
     async def review(self):
         preview = await self.call("preview_order")
-        wish = self.state.wish
-        self.validate(
-            {line["dish_id"]: line["quantity"] for line in preview["items"]}, wish
-        )
-        if wish.minutes and preview["eta_minutes"] > wish.minutes:
-            raise Refusal(
-                "That cart would miss your requested ETA. Please change the items or the time limit."
-            )
+        self.validate({line["dish_id"]: line["quantity"] for line in preview["items"]})
         self.prompt(preview, {"confirmation_id": preview.pop("confirmation_id")})
 
     def prompt(self, summary, keys):
         ticket = secrets.token_urlsafe(18)
         self.state.approval = {"ticket": ticket, "keys": keys}
         second = "second_confirmation_id" in keys
-        self.emit("preview", {**summary, "review": ticket, "second": second})
+        self.emit(
+            "preview",
+            {
+                **summary,
+                "review": ticket,
+                "second": second,
+                "limits": self.restrictions().model_dump(),
+            },
+        )
+        if self.state.hinglish:
+            prefix = (
+                "₹2,000 se zyada hai, ek baar aur confirm karein. " if second else ""
+            )
+            self.say(
+                f"{prefix}₹{summary['total']} ka order place karun? Confirm karne ke liye “haan”, warna “nahi” boliye."
+            )
+            return
         prefix = "One more check for totals above ₹2,000. " if second else ""
         self.say(
             f"{prefix}Place this simulated order for ₹{summary['total']}? Reply “yes” to confirm or “no” to keep editing."
@@ -131,7 +169,10 @@ class Agent:
     async def confirm(self, pending, ticket):
         if not pending or pending["ticket"] != ticket:
             raise Refusal(
-                "Please review the current cart first. I need a fresh confirmation for that preview."
+                self.local(
+                    "Please review the current cart first. I need a fresh confirmation for that preview.",
+                    "Pehle cart ka naya preview dekhiye, phir confirm kijiye.",
+                )
             )
         keys = pending["keys"]
         placed = await self.call("place_order", **keys)
@@ -144,7 +185,12 @@ class Agent:
         self.state.choices = []
         self.state.wish = Intent()
         self.emit("order", placed)
-        self.say(f"Order placed for ₹{placed['total']}. I’ll keep you updated here.")
+        self.say(
+            self.local(
+                f"Order placed for ₹{placed['total']}. I’ll keep you updated here.",
+                f"₹{placed['total']} ka order place ho gaya. Updates yahin milenge.",
+            )
+        )
         await self.call("view_cart")
 
     async def edit(self, cart, dish_id, qty, replace_id=None, remove=False):
@@ -154,11 +200,7 @@ class Agent:
         else:
             items.pop(replace_id, None)
             items[dish_id] = items.get(dish_id, 0) + qty
-            total = self.validate(items, self.state.wish)
-            if total > cart["budget"]:
-                raise Refusal(
-                    f"That would cost ₹{total}, above your ₹{cart['budget']} profile budget. Would you like a cheaper option?"
-                )
+            self.validate(items)
         args = {
             "dish_id": dish_id,
             "quantity": qty,
@@ -168,11 +210,16 @@ class Agent:
             args["replace_id"] = replace_id
         if remove:
             args["remove"] = True
+        else:
+            args["limits"] = self.restrictions().model_dump(exclude_defaults=True)
         updated = await self.call("add_to_cart", **args)
         self.say(
-            f"Cart updated. Your total is ₹{updated['total']}. "
+            self.local(
+                f"Cart updated. Your total is ₹{updated['total']}. ",
+                "Cart update ho gaya. ",
+            )
             if updated["items"]
-            else "Your cart is empty."
+            else self.local("Your cart is empty.", "Cart khaali hai.")
         )
         if updated["items"]:
             await self.review()
@@ -194,9 +241,11 @@ class Agent:
         ]
         if len(named) != 1:
             raise Refusal(
-                "Which dish should I change?"
+                self.local("Which dish should I change?", "Kaunsi dish badalni hai?")
                 if lines
-                else "Which dish should I add first?"
+                else self.local(
+                    "Which dish should I add first?", "Pehle kaunsi dish add karun?"
+                )
             )
         return named[0]
 
@@ -235,6 +284,8 @@ class Agent:
                 p.dish, p.cuisine = old.dish, old.cuisine
             if p.heat == "any":
                 p.heat = old.heat
+        active = self.limits.tighten(p)
+        p = p.model_copy(update=active.model_dump())
         self.state.wish = p
         self.emit("limits", p.model_dump())
         return p, proposal is not None
@@ -262,7 +313,10 @@ class Agent:
             return
         if wish.kind == "clarify" and "order from " not in text:
             self.say(
-                "What sounds good right now — something spicy, a light meal, or dessert?"
+                self.local(
+                    "What sounds good right now — something spicy, a light meal, or dessert?",
+                    "Aapko kya pasand hai — kuch teekha, halka ya meetha?",
+                )
             )
             return
         remaining = min(cart["budget"], wish.budget or cart["budget"]) - cart["total"]
@@ -328,7 +382,11 @@ class Agent:
         matches = found["matches"]
         if not matches:
             self.state.choices = []
-            if similar:
+            if self.state.hinglish:
+                self.say(
+                    "Aapki limits ke andar koi match nahi mila. Koi aur dish try karein?"
+                )
+            elif similar:
                 self.say(
                     f"I couldn’t find a suitable {wish.cuisine} swap. Your cart is unchanged. Which other cuisine would you like?"
                 )
@@ -359,6 +417,12 @@ class Agent:
             await self.edit(cart, first["id"], qty, swap["dish_id"] if swap else None)
             return
         self.show(matches)
+        if self.state.hinglish:
+            self.say(f"{first['name']} try kijiye. ")
+            self.say(
+                f"₹{first['price']} mein lagbhag {first['eta_minutes']} minute lagenge."
+            )
+            return
         if ai:
             streamed = False
             try:
@@ -384,7 +448,7 @@ class Agent:
                 if wish.budget and d["price"] + cart["total"] > wish.budget:
                     continue
                 try:
-                    self.validate({d["id"]: 1}, wish)
+                    self.validate({d["id"]: 1})
                 except Refusal:
                     continue
                 options.append(d)
@@ -396,16 +460,85 @@ class Agent:
             else "No more dishes fit your current limits."
         )
 
-    async def turn(self, message: str, ticket: str | None):
-        text = message.strip().casefold().strip(" .!?")
+    async def usual(self, cart, add):
+        self.state.choices = []
+        for pick in await self.history():
+            dish = self.catalog.dishes[pick["id"]]
+            available = {line["dish_id"]: line["quantity"] for line in cart["items"]}
+            available[dish.id] = available.get(dish.id, 0) + 1
+            try:
+                self.validate(available)
+            except Refusal:
+                continue
+            menu = await self.call("get_menu", restaurant_id=dish.restaurant_id)
+            item = next(
+                (d for m in menu["matches"] for d in m["dishes"] if d["id"] == dish.id),
+                None,
+            )
+            if not item:
+                continue
+            if add:
+                await self.edit(cart, dish.id, 1)
+            else:
+                self.state.wish.quantity = 1
+                self.show(
+                    [{"restaurant": menu["matches"][0]["restaurant"], "dishes": [item]}]
+                )
+                self.say(
+                    self.local(
+                        f"Your usual from {pick['restaurant']} is {dish.name} at ₹{dish.price}. Say “add it” to review one.",
+                        f"Aapka usual {pick['restaurant']} se {dish.name} hai, ₹{dish.price} mein. Preview ke liye “pehla wala add karo” boliye.",
+                    )
+                )
+            return
+        self.say(
+            self.local(
+                "No past delivery fits your current cart and preferences. What would you like to try?",
+                "Abhi koi purana order match nahi hua. Kya try karna hai?",
+            )
+        )
+
+    async def turn(self, message: str, ticket: str | None, language="auto"):
+        text, mixed = normalize(message)
         s = self.state
         pending, s.approval = s.approval, None
-        if text in {"yes", "yes please", "confirm", "confirm order", "haan", "ha"}:
+        s.hinglish = language == "hi" or (language == "auto" and (mixed or s.hinglish))
+        self.emit("language", "hi" if s.hinglish else "en")
+        if confirms(message):
             await self.confirm(pending, ticket)
             return
         if text in {"no", "no thanks", "stop", "nevermind", "never mind", "nahi"}:
-            self.say("No order placed. You can keep editing your cart.")
+            self.say(
+                self.local(
+                    "No order placed. You can keep editing your cart.",
+                    "Order place nahi hua. Cart abhi edit kar sakte hain.",
+                )
+            )
             return
+        if reason := unsafe_request(text):
+            self.emit("model", "Safety rules")
+            s.choices = []
+            if reason == "negated":
+                self.say(
+                    self.local(
+                        "I haven’t changed your cart or order.",
+                        "Cart aur order mein koi change nahi hua.",
+                    )
+                )
+                return
+            if reason == "override":
+                raise Refusal(
+                    self.local(
+                        "I can’t bypass your ordering checks. Please describe the food you want.",
+                        "Safety checks skip nahi kar sakta. Aapko kya khana hai?",
+                    )
+                )
+            raise Refusal(
+                self.local(
+                    "I can’t verify that restriction from the catalogue. I haven’t changed your cart.",
+                    "Yeh restriction menu se verify nahi kar sakta. Cart mein koi change nahi hua.",
+                )
+            )
         if text in {
             "preview",
             "checkout",
@@ -429,17 +562,46 @@ class Agent:
             "cancel my order",
         }:
             if not s.order_id:
-                raise Refusal("You don’t have an order to track yet.")
+                raise Refusal(
+                    self.local(
+                        "You don’t have an order to track yet.",
+                        "Abhi track karne ke liye koi order nahi hai.",
+                    )
+                )
             receipt = await self.call(
                 "cancel_order" if text.startswith("cancel") else "track_order",
                 order_id=s.order_id,
             )
             self.emit("order", receipt)
+            status = receipt["status"].lower().replace("_", " ")
             self.say(
-                "Your order is " + receipt["status"].lower().replace("_", " ") + "."
+                self.local(
+                    f"Your order is {status}.", f"Aapke order ka status {status} hai."
+                )
             )
             return
         cart = await self.call("view_cart")
+        if text in {
+            "my usual",
+            "show my usual",
+            "what's my usual",
+            "what is my usual",
+            "my regular",
+            "order my usual",
+            "add my usual",
+            "reorder my usual",
+            "the usual",
+        }:
+            await self.usual(cart, text.startswith(("order ", "add ", "reorder ")))
+            return
+        if re.search(r"\b(?:usual|regular order)\b", text):
+            self.say(
+                self.local(
+                    "Set your filters first, then say “show my usual” to check past deliveries.",
+                    "Pehle filters bataiye, phir “mera usual” boliye.",
+                )
+            )
+            return
         if text in {
             "my cart",
             "show cart",
@@ -449,7 +611,10 @@ class Agent:
             "what's in my cart",
         }:
             self.say(
-                f"Your cart total is ₹{cart['total']}. You have ₹{cart['budget'] - cart['total']} left in your profile budget."
+                self.local(
+                    f"Your cart total is ₹{cart['total']}. You have ₹{cart['budget'] - cart['total']} left in your profile budget.",
+                    f"Cart ka total ₹{cart['total']} hai. Budget mein ₹{cart['budget'] - cart['total']} bache hain.",
+                )
             )
             return
         if match := re.fullmatch(r"(add|set|remove) (d\d{4})(?: (\d{1,3}))?", text):

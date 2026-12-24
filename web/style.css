@@ -1414,3 +1414,115 @@ header {
     scroll-behavior: auto !important;
   }
 }
+
+/* Voice controls share the composer with the editable transcript. */
+#compose > .row {
+  flex-wrap: wrap;
+  row-gap: 10px;
+}
+.talk,
+.listen {
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+}
+.talk {
+  margin-left: auto;
+}
+#language {
+  background: var(--sand);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 650;
+  border: var(--edge);
+  padding: 9px 5px;
+  border-radius: 16px;
+  cursor: pointer;
+  width: auto;
+}
+#mic {
+  width: 40px;
+  height: 40px;
+  color: var(--rust);
+  background: var(--soft);
+}
+#mic:hover,
+#mic[aria-label="Stop recording"] {
+  color: white;
+  background: var(--rust);
+}
+#voiceNote {
+  font-weight: 600;
+  margin-top: 10px;
+  color: var(--rust);
+  font-size: 12px;
+}
+.listen,
+#forgetUsual {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--rust);
+}
+.listen {
+  gap: 4px;
+}
+.replyBody > .row {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+#usual {
+  padding: 20px;
+  background: linear-gradient(120deg, var(--panel), var(--soft));
+}
+#usual h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+#usual .ico {
+  color: var(--rust);
+}
+#usual p {
+  font-size: 15px;
+  font-weight: 700;
+  margin: 15px 0 4px;
+}
+#usual small {
+  display: block;
+  color: var(--sub);
+  margin-bottom: 14px;
+}
+#usual .soft {
+  background: var(--panel);
+}
+@media (max-width: 640px) {
+  #compose > .row {
+    flex-wrap: nowrap;
+  }
+  #shortcuts .pill:nth-child(n + 2) {
+    display: none;
+  }
+  #mic {
+    width: 35px;
+    height: 35px;
+  }
+  .talk {
+    gap: 5px;
+  }
+  #language {
+    padding: 7px 2px;
+    font-size: 11px;
+  }
+}
+@media (max-width: 360px) {
+  #shortcuts {
+    display: none;
+  }
+  .talk {
+    width: 100%;
+  }
+  #language {
+    margin-right: auto;
+  }
+}

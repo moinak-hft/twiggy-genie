@@ -7,13 +7,30 @@ from typing import ClassVar
 
 from sqlalchemy import JSON, ForeignKey, UniqueConstraint, create_engine, select
 from sqlalchemy.engine import make_url
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
+from sqlalchemy.orm import (
+    DeclarativeBase,
+    Mapped,
+    mapped_column,
+    relationship,
+    sessionmaker,
+)
 
 from .catalog import Profile
 
 
 class Base(DeclarativeBase):
     pass
+
+
+class PreferencesRecord(Base):
+    """One optional row per account. No transcript or recording is stored."""
+
+    __tablename__ = "account_preferences"
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("eval_accounts.id"), primary_key=True
+    )
+    limits: Mapped[dict] = mapped_column(JSON, default=dict)
+    history_after: Mapped[int] = mapped_column(default=0)
 
 
 class Account(Base):
@@ -23,10 +40,23 @@ class Account(Base):
     expires_at: Mapped[int]
     profile: Mapped[dict] = mapped_column(JSON)
     cart: Mapped[dict] = mapped_column(JSON, default=dict)
+    settings: Mapped[PreferencesRecord | None] = relationship(
+        cascade="all, delete-orphan"
+    )
     version: Mapped[int] = mapped_column()
     __mapper_args__: ClassVar = {
         "version_id_col": version
     }  # reject stale concurrent writes
+
+    def save_limits(self, limits: dict):
+        if self.settings is None and limits:
+            self.settings = PreferencesRecord()
+        if self.settings is not None:
+            self.settings.limits = limits
+
+    def clear_cart(self):
+        self.cart = {}
+        self.save_limits({})
 
 
 class Login(Base):

@@ -1,4 +1,5 @@
 import { api, stream } from "./api.js";
+import { setupVoice, silence, listen } from "./voice.js";
 import {
   $,
   el,
@@ -55,6 +56,8 @@ function home(show = true) {
   }
 }
 function resetThread() {
+  silence();
+  $("voiceNote").hidden = true;
   review = null;
   $("prompt").value = "";
   $("turns").replaceChildren();
@@ -74,6 +77,27 @@ function showCart(c) {
   cart = c;
   renderCart(c, send);
 }
+let memoryVersion = 0;
+async function memory() {
+  const version = ++memoryVersion;
+  $("usual").hidden = true;
+  $("usualDish").textContent = $("usualReason").textContent = "";
+  if (!session || cart.items.length) return;
+  try {
+    const { usual } = await api("memory");
+    if (!usual || version !== memoryVersion || cart.items.length) return;
+    $("usualDish").textContent = usual.name + " · ₹" + usual.price;
+    $("usualReason").textContent =
+      usual.restaurant +
+      " · " +
+      usual.frequency +
+      (usual.frequency === 1 ? " delivery" : " deliveries") +
+      " in recent orders";
+    $("usual").hidden = false;
+  } catch {
+    // Personalisation is optional. Cart and chat work independently.
+  }
+}
 function update() {
   describe(profile);
   $("login").querySelector("span").textContent = session && !session.guest ? "Account" : "Sign in";
@@ -90,6 +114,7 @@ function clearOrder() {
 function forget() {
   clearOrder();
   session = null;
+  memory();
   profile = defaultProfile();
   cart = emptyCart();
   $("identity").reset();
@@ -112,6 +137,7 @@ async function enter() {
   resetThread();
   update();
   if (who.order_id) await track(await api("orders/" + who.order_id));
+  if (lastStage !== "DELIVERED") memory();
 }
 async function ensure() {
   if (!session) {
@@ -167,6 +193,7 @@ function form(next) {
   $("coords").open = false;
   $("switch").hidden = edit && session && !session.guest;
   $("logout").hidden = !edit || !session;
+  $("forgetProfile").hidden = !edit || !session;
   $("switch").textContent = login ? "Create an account" : "Already registered? Sign in";
   $("logout").textContent = session?.guest ? "End guest session" : "Sign out";
   $("save").textContent = edit ? "Save preferences" : login ? "Sign in" : "Create account";
@@ -297,6 +324,7 @@ function track(order, pushed = false) {
   }
   orderId = id;
   lastStage = order.status;
+  if (lastStage === "DELIVERED") memory();
   renderOrder(order, send);
   showCart(cart);
   if (pushed) return;
@@ -330,6 +358,8 @@ function reply(label) {
   const body = el("div", "", "replyBody"),
     meta = el("span", "Connecting…", "model");
   const header = row(el("b", "Genie"), meta);
+  let language = "en",
+    spoken = "";
   const trace = el("div", "", "trace");
   trace.hidden = true;
   trace.append(el("small", "MCP TOOL CALLS"));
@@ -355,6 +385,7 @@ function reply(label) {
   requestAnimationFrame(() => question.scrollIntoView({ block: "start" }));
   return {
     event(kind, data) {
+      if (kind === "language") language = data;
       if (kind === "model") {
         model = data;
         meta.textContent = data;
@@ -385,6 +416,10 @@ function reply(label) {
       if (kind === "cart") showCart(data);
       if (kind === "order") track(data);
       if (kind === "choices") {
+        spoken = data
+          .slice(0, 3)
+          .map((d) => d.name + " ₹" + d.price)
+          .join(". ");
         const list = el("div", "", "choices");
         data.forEach((d) => list.append(dishCard(d, send, quantity)));
         body.append(list);
@@ -392,10 +427,18 @@ function reply(label) {
       }
       if (kind === "text") answer.textContent += data;
       if (kind === "preview") {
+        spoken =
+          data.items.map((i) => i.quantity + " " + i.name).join(", ") +
+          ". " +
+          data.eta_minutes +
+          " minutes.";
         review = data.review;
         body.append(reviewCard(data, send));
       }
-      if (kind === "notice" || kind === "error") body.append(el("p", data, "muted"));
+      if (kind === "notice" || kind === "error") {
+        body.append(el("p", data, "muted"));
+        spoken += " " + data;
+      }
       if (kind === "error") {
         review = null;
         body.querySelector(".preview .actions")?.remove();
@@ -406,6 +449,8 @@ function reply(label) {
       window.removeEventListener("wheel", pause);
       meta.textContent = model || "MCP";
       if (!answer.textContent) answer.hidden = true;
+      if ((answer.textContent || spoken) && window.speechSynthesis)
+        header.append(listen(spoken + " " + answer.textContent, language, toast));
       follow();
     },
   };
@@ -413,6 +458,8 @@ function reply(label) {
 function send(message, label = message) {
   if (!message.trim()) return;
   return run(async () => {
+    silence();
+    $("voiceNote").hidden = true;
     await ensure();
     drawer(false);
     home();
@@ -421,7 +468,8 @@ function send(message, label = message) {
     $("prompt").value = "";
     shortcuts();
     for (const node of document.querySelectorAll(".preview .actions")) node.remove();
-    const body = { message, review };
+    const body = { message, review, language: $("language").value };
+    const version = cart.version;
     review = null;
     const turn = reply(label);
     $("send").replaceChildren(icon("LoaderCircle", "spin"));
@@ -434,6 +482,7 @@ function send(message, label = message) {
       throw e;
     } finally {
       turn.finish();
+      if (cart.version !== version) memory();
       $("send").replaceChildren(icon("ArrowUp"));
     }
   });
@@ -451,6 +500,21 @@ async function boot() {
     localStorage.setItem("theme", dark ? "dark" : "light");
   };
   cities = await api("cities");
+  setupVoice(run, ensure);
+  $("showUsual").onclick = () => send("Show my usual");
+  $("forgetUsual").onclick = $("forgetProfile").onclick = () =>
+    run(async () => {
+      if (
+        !window.confirm(
+          "Forget all past orders for suggestions? Receipts stay in your order history. New deliveries can count again.",
+        )
+      )
+        return;
+      await api("memory", "DELETE");
+      await memory();
+      $("forgetProfile").hidden = true;
+      toast("Past orders excluded from suggestions.");
+    });
   for (const city of Object.keys(cities)) $("city").add(new Option(city, city));
   for (const c of [
     "Biryani",
@@ -518,6 +582,7 @@ async function boot() {
   $("clear").onclick = () =>
     run(async () => {
       showCart(await api("cart", "DELETE"));
+      memory();
       await reset();
     });
   $("openCart").onclick = () => drawer(true);
@@ -560,6 +625,7 @@ async function boot() {
         review = null;
         document.querySelector(".preview .actions")?.remove();
         showCart(fresh);
+        memory();
         toast("Cart refreshed. Review it again before checkout.");
       }
     } catch (e) {

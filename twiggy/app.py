@@ -20,7 +20,16 @@ from starlette.datastructures import Headers
 from .auth import RateLimit, account_routes, check_pin, credential
 from .catalog import Catalog, Profile
 from .chat import chat_routes
-from .commerce import CENTERS, Cart, Commerce, Filters, Preferences, Quantity, Results
+from .commerce import (
+    CENTERS,
+    Cart,
+    CartLimits,
+    Commerce,
+    Filters,
+    Preferences,
+    Quantity,
+    Results,
+)
 from .migrate import upgrade
 from .orders import (
     Identifier,
@@ -32,6 +41,7 @@ from .orders import (
     Receipt,
 )
 from .store import Store
+from .voice import voice_routes
 
 
 class BearerGate:
@@ -133,6 +143,7 @@ def create_app(database_url: str | None = None):
         replace_id: str | None = None,
         remove: bool = False,
         expected_version: int | None = None,
+        limits: CartLimits | None = None,
     ) -> Cart:
         """Increment a dish. With expected_version from view_cart, replace_id swaps a line for the given quantity (same ID sets quantity), or remove deletes dish_id. Does not place an order."""
         return await run_in_threadpool(
@@ -143,6 +154,7 @@ def create_app(database_url: str | None = None):
             replace_id=replace_id,
             remove=remove,
             expected_version=expected_version,
+            limits=limits,
         )
 
     @mcp.tool()
@@ -222,6 +234,7 @@ def create_app(database_url: str | None = None):
         return JSONResponse({"detail": "Account changed. Refresh and retry."}, 409)
 
     app.include_router(account_routes(service, current_user))
+    app.include_router(voice_routes(current_user))
     app.include_router(chat_routes(service, orders, current_user, transport))
     static = Path(__file__).resolve().parents[1] / "web"
     app.mount("/assets", StaticFiles(directory=static), name="assets")

@@ -12,7 +12,7 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from .catalog import City, Profile
-from .commerce import Cart, Commerce, blocked, destination, travel_minutes
+from .commerce import Cart, CartLimits, Commerce, blocked, destination, travel_minutes
 from .store import Account, Order, Pending, digest
 
 PREVIEW_TTL = 300
@@ -98,6 +98,7 @@ class Orders:
         if not user.cart:
             raise OrderError("empty_cart")
         profile = Profile(**user.profile)
+        limits = CartLimits.saved(user)
         catalog = self.commerce.catalog
         prep = 0
         restaurant = None
@@ -108,12 +109,14 @@ class Orders:
             if restaurant and restaurant.id != dish.restaurant_id:
                 raise OrderError("different_restaurant")
             restaurant = catalog.restaurants[dish.restaurant_id]
-            reason = blocked(profile, restaurant, dish)
+            reason = blocked(profile, restaurant, dish) or limits.conflict(
+                dish, profile, restaurant
+            )
             if reason:
                 raise OrderError(reason)
             prep = max(prep, dish.prep_minutes)
         cart = self.commerce.snapshot(user)
-        if cart.total > profile.budget:
+        if cart.total > limits.cap(profile):
             raise OrderError("over_budget")
         # One kitchen prepares dishes in parallel. One trip serves the whole cart.
         eta = prep + travel_minutes(restaurant, destination(profile))
@@ -186,7 +189,7 @@ class Orders:
             )
             session.add(order)
             session.delete(pending)
-            user.cart = {}
+            user.clear_cart()
             # A normal exit commits all three changes. A failure rolls back all three.
             return Placement(
                 **current, status="PLACED", order_id=order.id, message="Order placed."

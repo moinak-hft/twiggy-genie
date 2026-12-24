@@ -142,7 +142,13 @@ export function reviewCard(p, send) {
     box.append(row(l.quantity + " × " + l.name, money(l.quantity * l.unit_price)));
   const total = row("Total", money(p.total));
   total.classList.add("total");
-  const safe = el("div", "Profile diet, listed allergens and budget checked", "safe");
+  const limits = p.limits || {};
+  const checks = ["Profile diet, listed allergens and budget checked"];
+  if (limits.jain || limits.veg) checks.push(limits.jain ? "Jain" : "Veg");
+  if (limits.avoid?.length) checks.push("Excluding " + limits.avoid.map(nice).join(", "));
+  if (limits.budget) checks.push("≤ " + money(limits.budget));
+  if (limits.minutes) checks.push("≤ " + limits.minutes + " min");
+  const safe = el("div", checks.join(" · "), "safe");
   safe.prepend(icon("ShieldCheck"));
   const actions = el("div", "", "actions");
   const yes = button(

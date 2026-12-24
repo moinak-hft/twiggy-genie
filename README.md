@@ -34,9 +34,29 @@ For local model inference start Ollama with `qwen3.5:9b` installed. Check availa
 3. Try “track order” or “cancel order” before dispatch. Stage changes also stream back automatically. **New chat** clears the temporary conversation constraints and choices while keeping the cart and saved profile.
 4. For a successful edit, clear the cart and set a ₹1,000 profile budget. Try “order spicy dosa”, “make it two”, then “swap the dosa for something less spicy”. Actual options depend on the city and delivery pin.
 
-The browser uses POST /api/chat with a JSON message and an optional review ticket. It consumes a server-sent event stream. GET /api/orders/{order_id}/events pushes the owner's simulator changes. DELETE /api/chat resets transient conversation state. The app keeps no message transcript after a reload. The server remembers active filters for up to 30 minutes of inactivity in a single worker. Request constraints belong to that conversation. Save persistent exclusions in your profile. Use synthetic details and verify catalogue labels in this simulation.
+The browser uses POST /api/chat with a JSON message and an optional review ticket. It consumes a server-sent event stream. GET /api/orders/{order_id}/events pushes the owner's simulator changes. DELETE /api/chat resets transient conversation state. The app keeps no message transcript after a reload. The server remembers active filters for up to 30 minutes of inactivity in a single worker. Once added, extra dietary exclusions, the spending ceiling and the ETA limit stay with that cart through chat resets. Clearing the cart or placing the order ends those cart limits. Start a new chat to reset search filters. Save persistent exclusions in your profile. Use synthetic details and verify catalogue labels in this simulation.
 
 For the optional browser test, install Node, Microsoft Edge and Playwright (tested with 1.62.1). From a workspace with Playwright available run `node tests/browser.cjs http://127.0.0.1:8000` against a disposable local server. It creates test identities, waits for a live stage change and cancels a simulated order. Ordinary app use requires no Node build step.
+
+## Voice, Hinglish and past orders
+
+- Try **Auto** with “Bhai kuch teekha veg ₹300 ke andar, 30 minute mein, moongphali mat dena”. Follow with “pehla wala add karo”, “do kar do”, “bill dikhao” and “nahi”. A rejected edit leaves the cart unchanged. Use “haan” only after checking a fresh preview. Totals above ₹2,000 require a second reply. “Mera order kahan hai” tracks the latest order.
+- Select **Hinglish** for Hindi dictation. Auto and English use English dictation. Typed Auto detects common Roman Hindi and Devanagari phrases. Language coverage is limited. Put essential exclusions in the profile. This demo checks dataset labels and cannot verify ingredients or cross-contact.
+- Tap the microphone on localhost or HTTPS, record up to 15 seconds and tap stop. Edit any mistakes before sending. Recording alone never calls a tool or places an order. **Listen** uses browser speech synthesis when available. Pronunciation and language support depend on installed voices.
+- With the optional model below, the browser sends mono PCM to this app server for transcription in memory. On a hosted app the server is remote. Without server transcription, a compatible browser can offer its own recognition service after a prompt. That service may send audio to the browser provider. You can decline and type.
+- After a simulated delivery (60 seconds), open **Your usual** or type “mera usual”. Sign back into the same account for repeat visits. The app ranks dishes across up to 20 recent deliveries and checks the current menu, cart and profile. “Order my usual” prepares one portion for review. **Forget** or **Forget past order suggestions** under Edit excludes earlier receipts from future suggestions. Receipts remain available. Later deliveries can count again.
+
+### Optional server transcription
+
+Run once to cache the multilingual tiny model. The first command installs the extra packages, the second downloads weights if needed. Use the same extra when syncing or running uv commands for voice.
+
+```powershell
+uv sync --locked --extra voice
+uv run --locked --extra voice python -c "from faster_whisper import WhisperModel; WhisperModel('tiny', device='cpu', compute_type='int8')"
+uv run --locked --extra voice uvicorn twiggy.app:create_app --factory --host 127.0.0.1 --port 8000
+```
+
+Restart after caching. GET /api/voice reports the server's cached model availability. The default Docker build omits this extra. For local browser coverage run `node tests/day5.cjs http://127.0.0.1:8000` on a disposable rules-mode server with Playwright and Edge. The test stubs browser recognition and read-aloud. With server transcription installed, append a path to a WAV saying “Show me something spicy under 300 rupees” in under four seconds to exercise real decoding via a simulated microphone.
 
 ## Sign up and try the web app
 
@@ -115,7 +135,8 @@ Repeat the last GET to see progress. To cancel instead, run `Invoke-RestMethod -
 | Identity | Signup, login, logout, profile editing, evaluation tokens | Email verification and account recovery |
 | Commerce | PostgreSQL, address-pin ETA, search, menus, line edits, atomic swaps, checkout, tracking, cancellation | Public deployment verification |
 | MCP | search_restaurants, get_menu, add_to_cart, view_cart and the four checkout tools above, verified locally | Hosted HTTPS verification |
-| Policy | City, open flag, diet, allergens, cumulative budget, description exclusion, revalidation, separate approval and a second challenge above INR 2,000 | Long-term conversation preferences |
+| Policy | City, open flag, diet, allergens, cumulative budget, description exclusion, revalidation, separate approval and a second challenge above INR 2,000 | Only catalogue-labelled restrictions can be checked |
+| Personalisation | Delivered-order suggestions, forget control, Hinglish commands, optional voice drafts and read-aloud | Broader vocabulary and device testing |
 | Genie | Ollama, scoped rules fallback, clarification, streaming replies, live MCP traces, cart, previews and order events | Hosted model configuration, broader language coverage |
 | Evaluation | Local regression suite and MCP smoke check | End-to-end intent runner, metrics and deployed checks |
 
@@ -125,11 +146,13 @@ No end-to-end agent scores yet. The local suite exercises catalogue integrity, i
 
 ## AI usage log
 
-- 21 Dec 2026 — OpenAI Codex inspected the supplied data, proposed the architecture, generated the initial Python implementation, tests and documentation, and ran local checks. The runtime currently makes zero LLM calls.
+- 21 Dec 2026 — OpenAI Codex inspected the supplied data, proposed the architecture, generated the initial Python implementation, tests and documentation, and ran local checks. The first build made no runtime LLM calls.
 - 21 Dec 2026 — Day 2 work began early. Codex implemented the order workflow and tests, checked the local MCP server with Inspector, and updated these notes. The checkout simulator uses no LLM.
 
 - 22 Dec 2026 — Day 3 work began early. Codex added password authentication, pin-based ETA, PostgreSQL migrations, a browser interface and deployment files. Local tests covered SQLite, PostgreSQL and Edge. Public deployment is pending.
 
 - 22 Dec 2026 — Day 4 development began. Codex implemented the conversational client, UI, atomic edits, status streams and tests. The built-in image generation tool supplied the food artwork. The app uses self-hosted Plus Jakarta Sans, Fraunces and Lucide icons with licenses under web/. Ollama runs local language inference when available.
+
+- 23 Dec 2026 — Codex helped design and implement cart restrictions, voice, Hinglish and order memory, and ran regression and browser checks.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for data flow, assumptions and order guarantees.

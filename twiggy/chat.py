@@ -6,6 +6,7 @@ import logging
 import os
 import time
 from contextlib import suppress
+from typing import Literal
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -19,8 +20,9 @@ from starlette.concurrency import run_in_threadpool
 from .agent import Agent, Conversation, Refusal
 from .auth import RateLimit, credential
 from .catalog import Profile
-from .commerce import Commerce
+from .commerce import CartLimits, Commerce
 from .intent import Language, model_name
+from .memory import forget_history, usuals
 from .orders import Identifier, Orders
 from .store import Account, Login, Order, digest
 
@@ -31,13 +33,16 @@ LOG = logging.getLogger(__name__)
 class Turn(BaseModel, extra="forbid", str_strip_whitespace=True):
     message: str = Field(min_length=1, max_length=600)
     review: str | None = Field(default=None, max_length=80)
+    language: Literal["auto", "en", "hi"] = "auto"
 
 
 def event(kind, data):
     return f"event: {kind}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
-async def run_turn(transport, auth, catalog, state, body, queue, profile):
+async def run_turn(
+    transport, auth, catalog, state, body, queue, profile, limits, history
+):
     def emit(kind, data):
         queue.put_nowait(event(kind, data))
 
@@ -64,10 +69,17 @@ async def run_turn(transport, auth, catalog, state, body, queue, profile):
         ):
             await session.initialize()
             agent = Agent(
-                session, Language(local, model_name()), state, catalog, emit, profile
+                session,
+                Language(local, model_name()),
+                state,
+                catalog,
+                emit,
+                profile,
+                limits,
+                history,
             )
             try:
-                await agent.turn(body.message, body.review)
+                await agent.turn(body.message, body.review, body.language)
             except Refusal as exc:
                 emit("notice", str(exc))
     except Exception as exc:
@@ -88,7 +100,18 @@ def chat_routes(service: Commerce, orders: Orders, current_user, transport):
 
     def preferences(uid):
         with service.store.session() as db:
-            return Profile(**db.get_one(Account, uid).profile)
+            user = db.get_one(Account, uid)
+            return Profile(**user.profile), CartLimits.saved(user)
+
+    @router.get("/memory")
+    def suggestion(uid: int = identity):
+        picks = usuals(service, uid, orders.clock())
+        return {"usual": picks[0] if picks else None}
+
+    @router.delete("/memory")
+    def forget(uid: int = identity):
+        forget_history(service, uid)
+        return {"usual": None}
 
     def latest(uid):
         with service.store.session() as db:
@@ -158,11 +181,23 @@ def chat_routes(service: Commerce, orders: Orders, current_user, transport):
             try:
                 yield event("start", {})
                 state.order_id = await run_in_threadpool(latest, uid)
-                profile = await run_in_threadpool(preferences, uid)
+                profile, limits = await run_in_threadpool(preferences, uid)
+
+                async def history():
+                    return await run_in_threadpool(usuals, service, uid, orders.clock())
+
                 # SDK task groups must open and close inside the same task.
                 task = asyncio.create_task(
                     run_turn(
-                        transport, auth, service.catalog, state, body, queue, profile
+                        transport,
+                        auth,
+                        service.catalog,
+                        state,
+                        body,
+                        queue,
+                        profile,
+                        limits,
+                        history,
                     )
                 )
                 while True:

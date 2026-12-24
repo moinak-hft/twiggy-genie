@@ -57,6 +57,50 @@ def blocked(profile: Profile, restaurant: Restaurant, dish: Dish) -> str | None:
     return None
 
 
+class CartLimits(BaseModel, extra="forbid"):
+    """Tighten an order beyond the permanent profile. Empty fields never relax it."""
+
+    veg: bool = False
+    jain: bool = False
+    avoid: list[Allergen] = Field(default_factory=list, max_length=7)
+    budget: int | None = Field(None, gt=0, strict=True)
+    minutes: int | None = Field(None, gt=0, strict=True)
+
+    @classmethod
+    def saved(cls, user: Account):
+        return cls.model_validate(user.settings.limits) if user.settings else cls()
+
+    def tighten(self, other):
+        def lower(a, b):
+            return min(a, b) if a and b else a or b
+
+        return CartLimits(
+            veg=self.veg or other.veg,
+            jain=self.jain or other.jain,
+            avoid=sorted(set(self.avoid + other.avoid)),
+            budget=lower(self.budget, other.budget),
+            minutes=lower(self.minutes, other.minutes),
+        )
+
+    def cap(self, profile):
+        return min(profile.budget, self.budget or profile.budget)
+
+    def conflict(self, dish, profile, restaurant):
+        if set(self.avoid).intersection(dish.allergens):
+            return "allergen_conflict"
+        if ((self.veg or self.jain) and dish.veg_type != "veg") or (
+            self.jain and not dish.jain_friendly
+        ):
+            return "diet_conflict"
+        if (
+            self.minutes
+            and dish.prep_minutes + travel_minutes(restaurant, destination(profile))
+            > self.minutes
+        ):
+            return "delivery_limit"
+        return None
+
+
 class Preferences(BaseModel, extra="forbid"):
     """Extra per-request restrictions can only narrow the profile's options."""
 
@@ -125,7 +169,8 @@ class Commerce:
             if pref.replacing and pref.replacing not in user.cart:
                 raise ValueError("unknown_line")
             cart = self.snapshot(user, omit=pref.replacing)
-            remaining = profile.budget - cart.total
+            limits = CartLimits.saved(user)
+            remaining = limits.cap(profile) - cart.total
         if restaurant_id is not None and restaurant_id not in self.catalog.restaurants:
             raise ValueError("unknown_restaurant")
         matches = []
@@ -158,7 +203,11 @@ class Commerce:
                 ):
                     continue
                 eta = d.prep_minutes + travel
-                if blocked(profile, r, d) or (filters.veg_only and d.veg_type != "veg"):
+                if (
+                    blocked(profile, r, d)
+                    or limits.conflict(d, profile, r)
+                    or (filters.veg_only and d.veg_type != "veg")
+                ):
                     continue
                 if d.spice_level < filters.min_spice or d.price > remaining:
                     continue
@@ -233,6 +282,7 @@ class Commerce:
         replace_id: str | None = None,
         remove: bool = False,
         expected_version: int | None = None,
+        limits: CartLimits | None = None,
     ) -> Cart:
         if type(quantity) is not int or not 1 <= quantity <= 100:
             raise ValueError("invalid_quantity")
@@ -242,9 +292,11 @@ class Commerce:
         restaurant = self.catalog.restaurants[dish.restaurant_id]
         try:
             with self.store.session.begin() as session:
-                user = session.get_one(Account, user_id)
+                user = session.get_one(Account, user_id, with_for_update=True)
                 if expected_version is not None and expected_version != user.version:
                     raise ValueError("cart_changed_refresh_first")
+                profile = Profile(**user.profile)
+                active = CartLimits.saved(user).tighten(limits or CartLimits())
                 if replace_id or remove:
                     if remove and replace_id or expected_version is None:
                         raise ValueError("invalid_edit")
@@ -256,20 +308,33 @@ class Commerce:
                         key: count for key, count in user.cart.items() if key != target
                     }
                     if remove:
+                        if not user.cart:
+                            user.clear_cart()
                         session.flush()
                         return self.snapshot(user)
-                reason = blocked(Profile(**user.profile), restaurant, dish)
+                reason = blocked(profile, restaurant, dish) or active.conflict(
+                    dish, profile, restaurant
+                )
                 if reason:
                     raise ValueError(reason)
+                for other_id in user.cart:
+                    other = self.catalog.dishes[other_id]
+                    other_restaurant = self.catalog.restaurants[other.restaurant_id]
+                    conflict = blocked(
+                        profile, other_restaurant, other
+                    ) or active.conflict(other, profile, other_restaurant)
+                    if conflict:
+                        raise ValueError(conflict)
                 before = self.snapshot(user)
                 if before.restaurant_id and before.restaurant_id != dish.restaurant_id:
                     raise ValueError("different_restaurant")
-                if before.total + dish.price * quantity > before.budget:
+                if before.total + dish.price * quantity > active.cap(profile):
                     raise ValueError("over_budget")
                 new_qty = user.cart.get(dish_id, 0) + quantity
                 if new_qty > 100:
                     raise ValueError("invalid_quantity")
                 user.cart = {**user.cart, dish_id: new_qty}
+                user.save_limits(active.model_dump(exclude_defaults=True))
                 session.flush()
                 return self.snapshot(user)
         except StaleDataError as error:

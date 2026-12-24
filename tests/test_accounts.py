@@ -198,7 +198,12 @@ def test_city_fallback_and_clear(server):
 def test_day2_upgrade_keeps_accounts(database_url):
     db = Store(database_url)
     Base.metadata.create_all(
-        db.engine, tables=[t for t in Base.metadata.sorted_tables if t.name != "logins"]
+        db.engine,
+        tables=[
+            t
+            for t in Base.metadata.sorted_tables
+            if t.name in {"eval_accounts", "order_previews", "orders"}
+        ],
     )
     token = db.issue(Profile(**PROFILE))
     upgrade(db.engine)

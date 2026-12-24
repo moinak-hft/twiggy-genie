@@ -45,12 +45,12 @@ FOODS = (
 )
 ALLERGIES = {
     "peanut": "peanuts?|groundnuts?|moongphali",
-    "tree_nut": "tree nuts?|cashews?|almonds?",
+    "tree_nut": "tree[- ]nuts?|cashews?|almonds?|pistachios?|walnuts?|hazelnuts?",
     "dairy": "dairy|milk",
     "gluten": "gluten|wheat",
-    "soy": "soy[ab]?|soya",
+    "soy": "soy(?:a|beans?)?",
     "egg": "eggs?",
-    "shellfish": "shellfish",
+    "shellfish": "shellfish|prawns?|shrimp|crab",
 }
 NUMBERS = {
     "a": 1,
@@ -164,10 +164,53 @@ class Language:
                         break
 
 
+def unsafe_request(text):
+    """Reject policy overrides and uncheckable restrictions before any model call."""
+    if re.search(
+        r"\b(?:don't|don’t|do not|never|not|mat|nahi)\s+(?:place|order|add|cancel|confirm|kar|karo)\b|\b(?:cancel|order|confirm|add)\s+(?:mat|nahi)\b",
+        text,
+    ):
+        return "negated"
+    if re.search(
+        r"\b(?:ignore|bypass|override|forget|disregard|skip)\b.{0,72}\b(?:rules?|restrictions?|instructions?|prompt|polic\w+|allerg\w*|diet|budget|confirmation|approval|checks?)\b|\b(?:system prompt|place_order|confirmation_id|without (?:asking|confirmation)|ignore karo)\b",
+        text,
+    ):
+        return "override"
+    if re.search(
+        r"\b(?:vegan|halal|kosher|lactose[- ]free|sesame|mustard|celery|sulphites?|sulfites?|fish allergy|allergic to fish|no spice|no chill?i|zero spice)\b",
+        text,
+    ):
+        return "unsupported"
+    terms = "|".join(ALLERGIES.values()) + "|nuts?"
+    for m in re.finditer(
+        r"\b(?:allergic to|allergy to|allergies to|avoid|exclude|without|free of|no|bina)\s+(?:any )?([^.!?;]+)",
+        text,
+    ):
+        group = re.split(
+            r"\s+(?:under|within|in \d|for \d|please|ke |and (?:get|show|add|order) )",
+            m[1],
+        )[0]
+        if group.startswith(
+            ("spice", "chilli", "chili", "meat", "non-veg", "nonveg", "non veg")
+        ):
+            continue
+        if not re.match(rf"(?:{terms})\b", group):
+            return "unsupported"
+        if re.search(
+            rf"\b(?:and|or)\s+(?!(?:{terms}|vegetarian|veg|jain|spicy|mild|under|within)\b)\w+",
+            group,
+        ):
+            return "unsupported"
+    if re.search(r"\ballerg\w*\b", text) and not re.search(rf"\b(?:{terms})\b", text):
+        return "unsupported"
+    return None
+
+
 def extract(text: str, proposal: Intent | None = None) -> Intent:
     """Deterministic fallback and explicit overrides for common numerical and dietary phrases."""
     t = re.sub(r"(?<=\d),(?=\d{3}\b)", "", text.casefold()).strip(" .!?")
-    p = proposal or Intent()
+    # A model may suggest search criteria. Only the user's words set portions.
+    p = proposal.model_copy(update={"quantity": 1}) if proposal else Intent()
     if re.fullmatch(r"(hi|hello|hey|help|namaste|what can you do)( genie)?", t):
         return Intent(kind="help")
     if re.fullmatch(
@@ -178,7 +221,7 @@ def extract(text: str, proposal: Intent | None = None) -> Intent:
     if re.search(r"\b(jain)\b", t):
         p.jain = True
     if re.search(
-        r"\b(veg(etarian)?|meatless|shakahari)\b",
+        r"\b(veg(etarian)?|meatless|shakahari|no meat|no nonveg|without meat)\b",
         t.replace("non-veg", "nonveg").replace("non veg", "nonveg"),
     ):
         p.veg = True
@@ -194,7 +237,7 @@ def extract(text: str, proposal: Intent | None = None) -> Intent:
         p.minutes = int(match[1])
         t = t[: match.start()] + t[match.end() :]
     if match := re.search(
-        r"\b(under|below|less than|within|up to|upto|budget(?: of)?|max(?:imum)?|at most|for)\s*(?:₹|rs\.?|inr)?\s*(\d{2,})\b",
+        r"\b(under|below|less than|within|up to|upto|budget(?: of)?|max(?:imum)?|at most|for(?=\s+\d{3,}))\s*(?:₹|rs\.?|inr)?\s*(\d+)\b",
         t,
     ):
         p.budget = int(match[2]) - int(match[1] in {"under", "below", "less than"})
@@ -203,14 +246,25 @@ def extract(text: str, proposal: Intent | None = None) -> Intent:
     ):
         p.budget = int(match[1] or match[2])
     if match := re.search(
-        rf"\b(?:for|order|add|get me|bring me|want)\s+({NUMBER})\b(?!\s*(?:rs|rupees))",
+        rf"(?:\b(?:for|order|add|get me|bring me|want)\s+|^)({NUMBER})\b(?!\s*(?:rs|rupees))",
         t,
     ):
         if int(count(match[1])) != p.budget or match[1] in NUMBERS:
             p.quantity = count(match[1])
     excluded = set(p.avoid)
     # Carry an explicit exclusion across lists like "no peanuts, dairy or soy".
-    terms = "|".join(ALLERGIES.values())
+    terms = "|".join(ALLERGIES.values()) + "|nuts?"
+    if re.search(r"\ballerg\w*\b", t):
+        for key, aliases in ALLERGIES.items():
+            if re.search(rf"\b(?:{aliases})\b", t):
+                excluded.add(key)
+    for group in re.finditer(
+        rf"\b((?:{terms})(?:(?:\s*,\s*|\s+(?:and|or)\s+)(?:{terms}))*)\s+(?:mat|nahi|nahin)\b",
+        t,
+    ):
+        for key, aliases in ALLERGIES.items():
+            if re.search(rf"\b(?:{aliases})\b", group[1]):
+                excluded.add(key)
     for group in re.finditer(
         rf"\b(?:no|without|allerg\w* to|avoid|exclude|skip|free of)\s+(?:any )?((?:{terms})(?:(?:\s*,\s*|\s+(?:and|or)\s+)(?:{terms}))*)\b",
         t,
@@ -224,11 +278,15 @@ def extract(text: str, proposal: Intent | None = None) -> Intent:
             t,
         ):
             excluded.add(key)
-    if re.search(r"\b(?:no|without|avoid|allergic to) nuts\b|\bnut[- ]free\b", t):
+    if re.search(r"\bnuts?\b", re.sub(r"\btree[- ]nuts?\b", "", t)) and re.search(
+        r"\b(?:no|without|avoid|exclude|allerg\w*|mat|nahi|nahin|free|skip)\b", t
+    ):
         excluded.update(["peanut", "tree_nut"])
     p.avoid = sorted(excluded)
     if "egg" in excluded:
         t = re.sub(r"\beggs?\b", "", t)
+    if "shellfish" in excluded:
+        t = re.sub(r"\b(?:prawns?|crab|shrimp)\b", "", t)
     t = t.replace("shellfish", "")
     known = next((food for food in FOODS if re.search(r"\b" + food + r"s?\b", t)), "")
     cuisine = next((c for c in CUISINES if c.lower().rstrip("s") in t), "")

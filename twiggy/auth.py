@@ -190,7 +190,7 @@ def account_routes(service: Commerce, current_user) -> APIRouter:
     @router.delete("/cart")
     def clear(uid: int = identity):
         with store.session.begin() as session:
-            session.get_one(Account, uid, with_for_update=True).cart = {}
+            session.get_one(Account, uid, with_for_update=True).clear_cart()
         return service.view(uid)
 
     return router

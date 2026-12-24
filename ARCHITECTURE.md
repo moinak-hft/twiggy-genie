@@ -8,6 +8,11 @@ flowchart LR
   Gate --> Tools[FastMCP tools]
   API[REST client] -->|Bearer| HTTP[FastAPI routes]
   Web[Same-origin browser] -->|Session cookie| HTTP
+  Web -->|Optional PCM| Voice[FastAPI and local Whisper]
+  Voice -->|Editable transcript| Web
+  HTTP --> Memory[Recent delivered dishes]
+  Memory --> Store
+  Genie --> Memory
   HTTP -->|Streaming chat| Genie[Genie agent]
   Genie -->|JSON intent and recommendation| LLM[Ollama]
   Genie -->|MCP SDK via ASGI| Gate
@@ -36,6 +41,7 @@ The same process serves REST and MCP. MCP is stateless across HTTP calls. Both a
 | Account | Integer primary key, unique digest of a random bearer token, expiry, profile JSON | New account on every evaluation token request |
 | Login | Account key, normalized unique email, Argon2id password hash | Evaluation accounts have no login row. A new login rotates the credential on the existing account. |
 | Cart | Account-owned JSON mapping dish IDs to quantities, row version | One restaurant, positive quantities up to 100 per line, server-priced total within budget |
+| Account preferences | Account key, active cart limits JSON and history cutoff version | One optional row per account. The cart can clear independently of the cutoff. |
 | Pending | order_previews keyed by user ID, confirmation digests, expiry and cart summary | One active preview per account, replaced by a new preview |
 | Order | orders keyed by random ID, owner, original cart version, receipt JSON, placement and cancellation times | Unique per owner and cart version. Receipt prices survive later catalogue changes |
 
@@ -48,7 +54,7 @@ The same process serves REST and MCP. MCP is stateless across HTTP calls. Both a
 - Search and checkout use the same pin and rounded-up great-circle travel time at 20 km/h. A city centre stands in for a missing pin in evaluation profiles. The 60 km radius is a simulator rule. Address text is a display label. No geocoder or traffic data is used. Orders retain the delivery label and ETA. The dataset's is_open flag controls availability.
 - A login rotates the one active account token, so older sessions and previews stop working. Profile changes check cart compatibility and advance the same account version. Browser sessions require an HttpOnly, SameSite=Strict cookie plus the custom client header. Public hosts use secure cookies. MCP always requires a bearer header. The frontend renders returned text with textContent.
 - A per-process rate limiter caps signups and logins together at 12 per client per minute and evaluation creation at 120. Before scaling to multiple replicas, configure trusted proxy addresses and a shared limiter. Expired account cleanup and password recovery remain open.
-- Alembic upgrades the selected database at startup under a PostgreSQL advisory transaction lock. The baseline recognizes the Day 2 column layout and creates missing tables. A second revision adds logins. Switching from SQLite to PostgreSQL starts a separate dataset of accounts.
+- Alembic upgrades the selected database at startup under a PostgreSQL advisory transaction lock. The baseline recognizes the Day 2 column layout and creates missing tables. A second revision adds logins. Revision 003 adds account_preferences. Older accounts without a row start with empty limits and no excluded history. Switching from SQLite to PostgreSQL starts a separate dataset of accounts.
 
 ## Order contract
 
@@ -68,6 +74,18 @@ Agent code selects the tools. Additional preferences narrow search without weake
 
 Only a matching review ticket and a separate accepted affirmative message can invoke place_order in Genie. Each turn consumes the previous ticket. The underlying tool confirmation IDs remain in transient server memory and only their digests are saved in the order database. The browser receives a separate single-use review reference. A second challenge gets a fresh reference. Reloading loses the browser reference, so review the cart again.
 
-Conversation state is keyed by credential digest, limited to 512 sessions per worker and evicted after 30 idle minutes on subsequent chat traffic. A busy flag excludes overlapping turns per session. Profile, cart and order state live in SQL. Restarting can lose chat constraints, choices and approvals. A shared state store with per-session locking is necessary before scaling beyond one worker. Rule-based mode recognizes a subset of natural phrasing. Search preferences and hard exclusions are separate from permanent profile changes.
+Conversation state is keyed by credential digest, limited to 512 sessions per worker and evicted after 30 idle minutes on subsequent chat traffic. A busy flag excludes overlapping turns per session. Profile, cart and order state live in SQL. Restarting can lose search-only filters, choices and approvals. Restrictions attached to an active cart survive in SQL. A shared state store with per-session locking is necessary before scaling beyond one worker. Rule-based mode recognizes a subset of natural phrasing. Search preferences and hard exclusions are separate from permanent profile changes.
 
 The server can enforce possession of a valid preview. An independent external client controls its own UI, so the ID alone cannot prove that a human saw the preview. Genie must enforce its own turn boundary.
+
+## Voice and mixed-language requests
+
+A microphone click captures up to 15 seconds. The browser downsamples audio to 16 kHz mono signed 16-bit PCM. An authenticated, rate-limited route bounds the actual streamed bytes at 512,000, including a second of timer slack. A thread runs the cached CPU model with one decode at a time per worker. The route returns a draft and has no tool access. The application does not write audio to disk. Browser recognition is an explicit fallback that may use a provider. Read-aloud uses the device speech API.
+
+The normalizer recognizes selected Roman Hindi and Devanagari words, prices, quantities, delivery times and actions. Only an entire accepted affirmative reply with the active review ticket enters the placement path. Direct commands run without model inference. A rule check rejects common bypass attempts and unsupported restrictions. Language recognition is incomplete. A structured profile and catalogue labels provide the enforced baseline.
+
+## Cart restrictions and past purchases
+
+Search filters stay in the conversation until an edit applies them. The agent supplies optional limits on add_to_cart. Commerce locks the account in PostgreSQL, unions exclusions, keeps the stricter diet and takes the lower budget and ETA caps. It rechecks existing lines and the new line. Failed edits roll back. The same stored limits constrain REST and MCP requests and are checked again at preview and placement. Removing the last item, clearing or successfully placing releases cart limits. A chat reset alone cannot release them.
+
+GET /api/memory ranks dish IDs from up to 20 of the caller's latest delivered, uncancelled receipts. Each receipt casts one vote per dish. Descending cart versions break frequency ties in favour of recent deliveries. Current catalogue availability, profile, kitchen, active limits and remaining budget gate suggestions. The agent reopens the menu through MCP before offering or adding the usual. DELETE /api/memory stores a version cutoff. It excludes orders placed so far, including those still in transit, without erasing receipts or restrictions. The next completed purchase can teach a new preference.

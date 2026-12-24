@@ -76,10 +76,31 @@
             ></textarea>
             <div class="row">
               <div id="shortcuts"></div>
-              <button class="send" id="send" aria-label="Send message">
-                <i data-i="ArrowUp"></i>
-              </button>
+              <div class="talk">
+                <select
+                  id="language"
+                  aria-label="Reply language and microphone language"
+                  title="Auto uses English dictation. Choose Hinglish for Hindi speech."
+                >
+                  <option value="auto">Auto</option>
+                  <option value="en">English</option>
+                  <option value="hi">Hinglish</option>
+                </select>
+                <button
+                  id="mic"
+                  type="button"
+                  class="circle"
+                  aria-label="Dictate message"
+                  title="Dictate a draft · 15 seconds · Review before sending"
+                >
+                  <i data-i="Mic"></i>
+                </button>
+                <button class="send" id="send" aria-label="Send message">
+                  <i data-i="ArrowUp"></i>
+                </button>
+              </div>
             </div>
+            <div id="voiceNote" role="status" hidden></div>
           </form>
           <section id="inspire">
             <div class="title">
@@ -118,6 +139,15 @@
           <div id="cart"></div>
           <div id="tracking" hidden></div>
         </div>
+        <section class="panel" id="usual" hidden>
+          <div class="title">
+            <h3><i data-i="Heart"></i>Your usual</h3>
+            <button id="forgetUsual">Forget</button>
+          </div>
+          <p id="usualDish"></p>
+          <small id="usualReason"></small>
+          <button id="showUsual" class="soft">Show in chat <i data-i="ArrowUpRight"></i></button>
+        </section>
         <section class="panel" id="profile">
           <div class="title">
             <h3><i data-i="SlidersHorizontal"></i>Taste profile</h3>
@@ -197,6 +227,9 @@
           <div id="allergens"></div>
         </fieldset>
         <p id="accountNote" class="muted"></p>
+        <button type="button" class="soft" id="forgetProfile" hidden>
+          Forget past order suggestions
+        </button>
         <p id="error" role="alert" hidden></p>
         <button class="primary" id="save">Sign in</button>
         <button type="button" id="switch">Create an account</button
