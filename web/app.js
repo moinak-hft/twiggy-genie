@@ -415,10 +415,12 @@ function reply(label) {
       if (kind === "result") finishCall(data);
       if (kind === "cart") showCart(data);
       if (kind === "order") track(data);
+      if (kind === "alternative")
+        body.append(el("b", language === "hi" ? "Doosre options" : "Alternatives", "muted"));
       if (kind === "choices") {
         spoken = data
           .slice(0, 3)
-          .map((d) => d.name + " ₹" + d.price)
+          .map((d) => quantity + " × " + d.name + " ₹" + d.price * quantity)
           .join(". ");
         const list = el("div", "", "choices");
         data.forEach((d) => list.append(dishCard(d, send, quantity)));

@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 
 import httpx
 
+from .discovery import conflict_in_request, resolved, separate_kitchen
 from .hinglish import confirms, normalize
 from .intent import FOODS, NUMBER, Intent, Language, count, extract, unsafe_request
 
@@ -250,18 +251,27 @@ class Agent:
         return named[0]
 
     async def interpret(self, text):
+        try:
+            parsed = extract(text)
+        except ValueError as exc:
+            raise Refusal(
+                "Please check your budget, time and quantity. I can handle up to 100 portions."
+            ) from exc
+        direct = resolved(text, parsed)
         proposal = None
-        if self.language.model:
+        if self.language.model and not direct:
             self.emit("model", self.language.model)
             try:
                 async with asyncio.timeout(45):
                     proposal = await self.language.parse(text, self.state.wish)
             except (httpx.HTTPError, TimeoutError, ValueError, KeyError, TypeError):
                 pass
-        if proposal is None:
+        if direct:
+            self.emit("model", "Direct search · rules")
+        elif proposal is None:
             self.emit("model", "Quick search · rules")
         try:
-            p = extract(text, proposal)
+            p = extract(text, proposal) if proposal else parsed
         except ValueError as exc:
             raise Refusal(
                 "Please check your budget, time and quantity. I can handle up to 100 portions."
@@ -288,7 +298,7 @@ class Agent:
         p = p.model_copy(update=active.model_dump())
         self.state.wish = p
         self.emit("limits", p.model_dump())
-        return p, proposal is not None
+        return p, proposal is not None, direct
 
     def show(self, matches):
         self.state.choices = [
@@ -303,7 +313,8 @@ class Agent:
         self.emit("choices", self.state.choices)
 
     async def search(self, text, cart, swap=None):
-        wish, ai = await self.interpret(text)
+        text, kitchen = separate_kitchen(text, self.catalog.restaurants.values())
+        wish, ai, direct = await self.interpret(text)
         if wish.kind in {"help", "clarify"}:
             self.state.choices = []
         if wish.kind == "help":
@@ -311,7 +322,7 @@ class Agent:
                 "I can find dishes, edit your cart and track an order. Try “Spicy vegetarian food under ₹300 in 30 minutes”."
             )
             return
-        if wish.kind == "clarify" and "order from " not in text:
+        if wish.kind == "clarify" and not kitchen:
             self.say(
                 self.local(
                     "What sounds good right now — something spicy, a light meal, or dessert?",
@@ -360,13 +371,10 @@ class Agent:
             raise Refusal(
                 "There’s no room left in this budget. Remove an item or change your limit first."
             )
-        if named := re.match(r"(?:please )?(?:order|get me food) from ([^,]+)", text):
-            prefs["restaurant"] = named[1][:100]
-            prefs["dish"] = ""
-        for restaurant in self.catalog.restaurants.values():
-            if re.search(r"\b" + re.escape(restaurant.name.lower()) + r"\b", text):
-                prefs["restaurant"] = restaurant.name
-                break
+        if kitchen:
+            prefs["restaurant"] = kitchen
+        if re.search(r"\b(?:lunch|dinner|meal)\b", text) and not wish.cuisine:
+            prefs["meal"] = True
         filters = dict(
             cuisine=wish.cuisine or None,
             veg_only=wish.veg,
@@ -382,6 +390,8 @@ class Agent:
         matches = found["matches"]
         if not matches:
             self.state.choices = []
+            if not (swap or kitchen) and await self.alternatives(wish, prefs, filters):
+                return
             if self.state.hinglish:
                 self.say(
                     "Aapki limits ke andar koi match nahi mila. Koi aur dish try karein?"
@@ -396,7 +406,11 @@ class Agent:
                 )
             elif qty > 1:
                 self.say(
-                    f"No match for {qty} portions within ₹{remaining} (₹{remaining // qty} each). Would you like fewer portions?"
+                    f"No match for {qty} portions in {self.profile.city} within ₹{remaining} (₹{remaining // qty} each). Would you like a different dish?"
+                )
+            elif wish.cuisine:
+                self.say(
+                    f"I can’t find eligible {wish.cuisine} options in {self.profile.city} within ₹{remaining}. Would you like another cuisine?"
                 )
             elif self.profile.allergens or wish.avoid:
                 excluded = sorted(set(self.profile.allergens + wish.avoid))
@@ -417,13 +431,23 @@ class Agent:
             await self.edit(cart, first["id"], qty, swap["dish_id"] if swap else None)
             return
         self.show(matches)
+        if qty > 1:
+            self.say(
+                self.local(
+                    f"{qty} × {first['name']} at ₹{first['price']} each comes to ₹{qty * first['price']}. Estimated delivery in {first['eta_minutes']} minutes.",
+                    f"{first['name']} ki {qty} portions ka total ₹{qty * first['price']} hai. Lagbhag {first['eta_minutes']} minute lagenge.",
+                )
+            )
+            return
         if self.state.hinglish:
             self.say(f"{first['name']} try kijiye. ")
             self.say(
                 f"₹{first['price']} mein lagbhag {first['eta_minutes']} minute lagenge."
             )
             return
-        if ai:
+        if direct and self.language.model:
+            self.emit("model", self.language.model)
+        if ai or (direct and self.language.model):
             streamed = False
             try:
                 async with asyncio.timeout(15):
@@ -433,11 +457,39 @@ class Agent:
             except (httpx.HTTPError, TimeoutError, ValueError, KeyError, TypeError):
                 if streamed:
                     self.say(" …")
+                    self.emit("model", "Quick search · rules")
             if streamed:
                 return
+            self.emit("model", "Quick search · rules")
         self.say(
             f"Try {first['name']} for ₹{first['price']}. Estimated delivery in {first['eta_minutes']} minutes."
         )
+
+    async def alternatives(self, wish, prefs, filters):
+        """Broaden only the food choice. Never put a substitute in the cart."""
+        if wish.dish and " " in wish.dish:
+            keyword = wish.dish.split()[0]
+        elif wish.cuisine and not wish.dish and wish.cuisine != "Desserts":
+            keyword = ""
+        else:
+            return False
+        found = await self.call(
+            "search_restaurants",
+            preferences={**prefs, "dish": keyword, "meal": True},
+            **{**filters, "cuisine": None},
+        )
+        if not found["matches"]:
+            return False
+        self.emit("alternative", True)
+        label = wish.dish or wish.cuisine
+        self.say(
+            self.local(
+                f"No match for {label} with your filters in {self.profile.city}. Here are alternatives for {wish.quantity} within ₹{filters['max_price'] * wish.quantity}. Pick one to review.",
+                f"{label} ka match nahi mila. Yeh doosre options hain. Preview ke liye ek chuniye.",
+            )
+        )
+        self.show(found["matches"][:3])
+        return True
 
     async def menu(self, rid, cart):
         data = await self.call("get_menu", restaurant_id=rid)
@@ -577,6 +629,31 @@ class Agent:
             self.say(
                 self.local(
                     f"Your order is {status}.", f"Aapke order ka status {status} hai."
+                )
+            )
+            return
+        if re.fullmatch(
+            r"(?:get me |order )?(?:something (?:nice|good|tasty)|anything|i(?:'m| am) hungry)",
+            text,
+        ):
+            s.choices = []
+            self.emit("model", "Direct search · rules")
+            self.say(
+                self.local(
+                    "What sounds good right now — something spicy, a light meal, or dessert?",
+                    "Aapko kya pasand hai — kuch teekha, halka ya meetha?",
+                )
+            )
+            return
+        excluded = set(self.profile.allergens + self.restrictions().avoid)
+        if conflict := conflict_in_request(text, excluded):
+            s.choices = []
+            self.emit("model", "Safety rules")
+            label = conflict.replace("_", " ")
+            self.say(
+                self.local(
+                    f"I can’t offer that dish with your {label} exclusion. Try “show me dishes without {label}”.",
+                    f"{label} ki wajah se yeh dish nahi de sakta. Koi aur dish try karein?",
                 )
             )
             return

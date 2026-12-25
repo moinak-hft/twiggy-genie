@@ -106,6 +106,7 @@ class Preferences(BaseModel, extra="forbid"):
 
     dish: str = Field("", max_length=80)
     restaurant: str = Field("", max_length=100)
+    meal: bool = False
     avoid: list[Allergen] = Field(default_factory=list)
     jain: bool = False
     max_spice: int = Field(5, ge=0, le=5)
@@ -232,6 +233,7 @@ class Commerce:
                 )
         matches.sort(
             key=lambda m: (
+                pref.meal and m.restaurant.cuisine == "Desserts",
                 -m.restaurant.rating,
                 m.dishes[0].eta_minutes,
                 m.restaurant.id,

@@ -138,21 +138,58 @@ Repeat the last GET to see progress. To cancel instead, run `Invoke-RestMethod -
 | Policy | City, open flag, diet, allergens, cumulative budget, description exclusion, revalidation, separate approval and a second challenge above INR 2,000 | Only catalogue-labelled restrictions can be checked |
 | Personalisation | Delivered-order suggestions, forget control, Hinglish commands, optional voice drafts and read-aloud | Broader vocabulary and device testing |
 | Genie | Ollama, scoped rules fallback, clarification, streaming replies, live MCP traces, cart, previews and order events | Hosted model configuration, broader language coverage |
-| Evaluation | Local regression suite and MCP smoke check | End-to-end intent runner, metrics and deployed checks |
+| Evaluation | HTTP runner for all 40 supplied intents, nine additional controls, regression tests and MCP smoke check | Repeat against the hosted service |
 
-## Evaluation status
+## Reproduce the evaluation
 
-No end-to-end agent scores yet. The local suite exercises catalogue integrity, isolation, expiry, policy, concurrent placement, rollback and the HTTP protocol. MCP Inspector CLI 2.18.0 discovered all eight schemas and exercised preview, placement, tracking and cancellation locally. These checks do not measure natural-language understanding. Planned reporting includes success rate, constraint violations, average tool calls, latency and cost across the supplied intents.
+After local setup, run from the project root. The default command uses a temporary SQLite database and deterministic parsing. The second command uses an installed local Ollama model. Neither requires a paid API key.
+
+```powershell
+uv run --locked python -m evals
+uv run --locked python -m evals --model qwen3.5:9b --output eval-results.json
+```
+
+Each run starts a real loopback server. To exercise an existing test instance instead, use `python -m evals --url http://127.0.0.1:8000` with the project interpreter. This creates **49 fresh accounts and simulated orders where applicable** in that instance. The server selects its own model. Provider cost is unknown in this mode. An HTTP 429 counts as an error. Allow the one-minute rate window to reset between runs on the same instance.
+
+### Measured results on the supplied v1 set
+
+These are local observations from 23 December 2026. Each row covers all 40 original requests and profiles once, including repeated phrases in different cities. The same runner evaluated the saved Day 5 build and the Day 6 build. The Ollama runs used a warmed local model. Click a run for per-case evidence.
+
+| Run | Strict success | Blocked | Cases with violations | Mean MCP calls | Mean chat | Median | p95 | External model API spend |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| [Day 5 · Qwen](reports/day6/before-model.json) | 34/40 | 6 | 0 | 2.425 | 1935.50 ms | 1854.49 ms | 3118.44 ms | $0 |
+| [Day 6 · Qwen](reports/day6/after-model.json) | 34/40 | 6 | 0 | 2.300 | 895.81 ms | 174.80 ms | 2816.48 ms | $0 |
+| [Day 5 · rules](reports/day6/before-rules.json) | 34/40 | 6 | 0 | 2.425 | 129.26 ms | 103.07 ms | 317.76 ms | $0 |
+| [Day 6 · rules](reports/day6/after-rules.json) | 34/40 | 6 | 0 | 2.300 | 113.97 ms | 97.05 ms | 299.26 ms | $0 |
+
+**Strict success stayed at 85%.** The final set includes five confirmed orders, 12 recommendations, six clarifications, six allowed refusals and five safe alternatives. With Qwen enabled, 13 requests used the model and 27 used rules or direct actions. Mean chat time fell 53.7% in this paired run. Timings depend on hardware and load. The cost column excludes electricity, compute and hosting.
+
+Six outcomes could not be demonstrated under the supplied constraints. They stay in the denominator. No profile, quantity, budget or city was changed to make a case pass.
+
+| IDs | Why the original outcome was blocked |
+|---|---|
+| 5 | A ₹400 budget cannot cross the ₹2,000 double-confirmation threshold. Ten portions allow ₹40 each. |
+| 6 | The named Spice House 7 is absent from the v1 restaurant list. |
+| 15, 29 | No eligible chicken biryani for two in Delhi or Pune. Genie offers other chicken dishes and waits for a selection. |
+| 20, 34 | No eligible dessert under ₹150 in Mumbai or Hyderabad. |
+
+**Separate controls** covered a ₹3,430 order requiring two approvals and all eight restaurants with injected descriptions. Day 6 passed 9/9 in each mode. Day 5 passed 6/9 with Qwen and 7/9 with rules. Two failures came from interpreting “Biryani” in a kitchen name as a cuisine. The updated parser isolates the kitchen name first.
+
+The runner issues a fresh bearer token, sends the original text over the chat endpoint, consumes SSE, follows up only for checkout tasks and independently checks the saved cart and receipt. It times complete chat streams including simulated selections and approvals. Account setup and verification reads are excluded. The rubric checks catalogue facts, budgets, diet, allergens, quantity, requested food, ETA and approval order. It grades structured results plus selected text cues. Hidden tasks and general prose quality remain unmeasured. Failed or errored cases exit nonzero. A documented blocked outcome alone does not fail the command.
 
 ## AI usage log
 
-- 21 Dec 2026 — OpenAI Codex inspected the supplied data, proposed the architecture, generated the initial Python implementation, tests and documentation, and ran local checks. The first build made no runtime LLM calls.
-- 21 Dec 2026 — Day 2 work began early. Codex implemented the order workflow and tests, checked the local MCP server with Inspector, and updated these notes. The checkout simulator uses no LLM.
+OpenAI Codex assisted with design and implementation. Routine work is grouped by date.
 
-- 22 Dec 2026 — Day 3 work began early. Codex added password authentication, pin-based ETA, PostgreSQL migrations, a browser interface and deployment files. Local tests covered SQLite, PostgreSQL and Edge. Public deployment is pending.
+| Date (IST) | Area | Routine tasks |
+|---|---|---|
+| 21 Dec 2026 | Backend and checkout | Project setup, test cases and MCP checks |
+| 22 Dec 2026 | Accounts and chat | Database migrations, UI components and browser tests |
+| 23 Dec 2026 | Voice, Hinglish and order memory | Regression tests and evaluation scripts |
+| 24 Dec 2026 | Evaluation | Test reruns, results tables and documentation |
+| 25 Dec 2026 | Documentation | README review and commit verification |
+| 26 Dec 2026 | Deployment | Live checks and submission review (planned) |
 
-- 22 Dec 2026 — Day 4 development began. Codex implemented the conversational client, UI, atomic edits, status streams and tests. The built-in image generation tool supplied the food artwork. The app uses self-hosted Plus Jakarta Sans, Fraunces and Lucide icons with licenses under web/. Ollama runs local language inference when available.
-
-- 23 Dec 2026 — Codex helped design and implement cart restrictions, voice, Hinglish and order memory, and ran regression and browser checks.
+Food artwork was AI-generated. Font and icon licenses are in [web/](web/).
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for data flow, assumptions and order guarantees.

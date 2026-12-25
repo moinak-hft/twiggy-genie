@@ -11,6 +11,7 @@
 /twiggy_genie_v1/
 /data/
 *.log
+/eval-results.json
 .vscode/
 .idea/
 .coverage

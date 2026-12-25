@@ -86,7 +86,9 @@ export function dishCard(d, send, quantity = 1) {
     "Plus",
   );
   add.setAttribute("aria-label", "Add " + d.name);
-  end.append(el("strong", money(d.price)), add);
+  end.append(el("strong", money(d.price * quantity)));
+  if (quantity > 1) end.append(el("small", money(d.price) + " each", "muted"));
+  end.append(add);
   box.append(info, end);
   return box;
 }
